@@ -1,0 +1,8 @@
+version = 1
+
+[[annotations]]
+path = "**"
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Sreehari Anil"
+SPDX-License-Identifier = "AGPL-3.0-only"
+
