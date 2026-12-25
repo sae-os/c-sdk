@@ -1,0 +1,13 @@
+newlocale
+uselocale
+duplocale
+freelocale
+strverscmp
+mbstowcs
+getpagesize
+hcreate_r
+hdestroy_r
+hsearch_r
+setutent
+getutent
+endutent

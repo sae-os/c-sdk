@@ -12,3 +12,8 @@ mode = 0o755
 source = "../../target/saeos-sdk/tests/process-test"
 target = "/test/process"
 mode = 0o755
+
+[[file]]
+source = "../../target/saeos-sdk/tests/linux-test"
+target = "/test/linux"
+mode = 0o755
