@@ -6,6 +6,7 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <sys/ioctl.h>
+#include <sys/klog.h>
 #include <alloca.h>
 #include <ar.h>
 #include <assert.h>
