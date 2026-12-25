@@ -7,6 +7,9 @@
 #include <netdb.h>
 #include <sys/ioctl.h>
 #include <sys/klog.h>
+#include <search.h>
+#include <sys/syscall.h>
+#include <utmp.h>
 #include <alloca.h>
 #include <ar.h>
 #include <assert.h>
@@ -64,6 +67,10 @@ _Static_assert(ABI_VERSION == 1 && FORMAT_BGRX8888 == 1 && FORMAT_RGBX8888 == 2,
 
 _Static_assert(sizeof(struct sockaddr_in)==16, "IPv4 socket ABI");
 _Static_assert(sizeof(struct pollfd)==8, "poll ABI");
+_Static_assert(sizeof(ENTRY) == 16 && FIND == 0 && ENTER == 1, "search ABI");
+_Static_assert(sizeof(struct utmp) == 384 && offsetof(struct utmp, ut_tv) == 340, "utmp ABI");
+_Static_assert(SYS_read == 0 && SYS_getpid == 39 && SIGURG == 23 && SIGSYS == 31,
+               "syscall and signal numbers");
 _Static_assert(sizeof(struct group) == 32 && offsetof(struct group, gr_gid) == 16,
                "x86-64 group ABI");
 _Static_assert(UTIME_NOW == ((1L << 30) - 1L) && UTIME_OMIT == ((1L << 30) - 2L),

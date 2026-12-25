@@ -103,6 +103,27 @@ pub fn template_for(header: &str) -> HeaderTemplate {
             mid_macros: "",
             post_macros: "",
         },
+        "search.h" => HeaderTemplate {
+            guard: Some("_SAEOS_SEARCH_H"),
+            includes: &["<stddef.h>"],
+            pre_decls: "",
+            mid_macros: "typedef int ACTION;",
+            post_macros: "",
+        },
+        "sys/syscall.h" => HeaderTemplate {
+            guard: Some("_SAEOS_SYS_SYSCALL_H"),
+            includes: &[],
+            pre_decls: "",
+            mid_macros: "",
+            post_macros: "",
+        },
+        "utmp.h" => HeaderTemplate {
+            guard: Some("_SAEOS_UTMP_H"),
+            includes: &["<sys/types.h>"],
+            pre_decls: "",
+            mid_macros: "#define ut_name ut_user\n#define ut_time ut_tv.tv_sec",
+            post_macros: "",
+        },
         "nl_types.h" => HeaderTemplate {
             guard: Some("_SAEOS_NL_TYPES_H"),
             includes: &[],
@@ -882,7 +903,7 @@ struct ar_hdr {
             guard: Some("_SAEOS_LOCALE_H"),
             includes: &[],
             pre_decls: "",
-            mid_macros: "",
+            mid_macros: "#define LC_GLOBAL_LOCALE ((locale_t)-1L)",
             post_macros: "",
         },
         "pwd.h" => HeaderTemplate {
@@ -951,7 +972,7 @@ struct ar_hdr {
         },
         "string.h" => HeaderTemplate {
             guard: Some("_SAEOS_STRING_H"),
-            includes: &["<stddef.h>"],
+            includes: &["<stddef.h>", "<strings.h>"],
             pre_decls: "",
             // Supplied directly by compiler-builtins (`compiler-builtins-mem`).
             mid_macros: "\
