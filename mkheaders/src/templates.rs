@@ -96,6 +96,13 @@ pub fn template_for(header: &str) -> HeaderTemplate {
 #define LOG_PERROR 0x20",
             post_macros: "",
         },
+        "sys/klog.h" => HeaderTemplate {
+            guard: Some("_SAEOS_SYS_KLOG_H"),
+            includes: &[],
+            pre_decls: "",
+            mid_macros: "",
+            post_macros: "",
+        },
         "nl_types.h" => HeaderTemplate {
             guard: Some("_SAEOS_NL_TYPES_H"),
             includes: &[],
