@@ -12,8 +12,13 @@ make defconfig
 make headers_check
 ```
 
-Run `reuse lint` here. Create your branch and pull request in this repository.
-For linked changes, test the combined workspace and reference the related pull requests.
+Run `reuse lint` here. Send patches to saeos-devel@googlegroups.com as the
+[development guide](https://github.com/sae-os/distribution/blob/main/docs/development.md)
+describes, or open a pull request in this repository. For linked changes, test
+the combined workspace and name the related series or pull requests.
+
+The [MAINTAINERS](https://github.com/sae-os/distribution/blob/main/MAINTAINERS)
+file of the distribution lists who looks after this repository.
 
 ## Licensing
 
