@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <locale.h>
 #include <math.h>
+#include <poll.h>
 #include <search.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -148,6 +149,28 @@ static int stage9_extensions(void)
     if (fclose(mem) != 0 || len != 11 || memcmp(buf, "gpu=67df\0\0!", 12) != 0)
         return 14;
     free(buf);
+
+    /* Stage 10 ppoll() check: timeout, readiness, EINVAL, and sigmask restore. */
+    int pfd[2];
+    if (pipe(pfd) != 0)
+        return 15;
+    struct pollfd pe = {.fd = pfd[0], .events = POLLIN};
+    struct timespec zero = {.tv_sec = 0, .tv_nsec = 0};
+    struct timespec bad = {.tv_sec = 0, .tv_nsec = 1000000000L};
+    if (ppoll(&pe, 1, &zero, NULL) != 0)
+        return 16;
+    errno = 0;
+    if (ppoll(&pe, 1, &bad, NULL) != -1 || errno != EINVAL)
+        return 17;
+    if (write(pfd[1], "x", 1) != 1)
+        return 18;
+    sigset_t mask;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGUSR1);
+    if (ppoll(&pe, 1, &zero, &mask) != 1 || !(pe.revents & POLLIN))
+        return 19;
+    close(pfd[0]);
+    close(pfd[1]);
     return 0;
 }
 

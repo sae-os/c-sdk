@@ -467,6 +467,7 @@ struct signalfd_siginfo {\n\
 #define SAEOS_CAP_VIRGL 4U\n\
 #define SAEOS_CAP_FAILED 8U\n\
 #define SAEOS_CAP_ASYNC 16U\n\
+#define SAEOS_CAP_DMABUF 32U\n\
 #define SAEOS_COMMIT_TEST_ONLY 1U\n\
 #define SAEOS_GPU_HOST_MODE 0xffffffffU\n\
 #define SAEOS_OUTPUT_CONNECTED 1U\n\
@@ -593,6 +594,19 @@ struct saeos_gpu_topology {\n\
     uint64_t generation;\n\
     struct saeos_gpu_topology_entry entries[SAEOS_GPU_MAX_OUTPUTS];\n\
 };\n\
+struct saeos_gpu_import_dmabuf {\n\
+    uint32_t output_id;\n\
+    uint32_t mode_id;\n\
+    int32_t dmabuf_fd;\n\
+    uint32_t width;\n\
+    uint32_t height;\n\
+    uint32_t stride;\n\
+    uint32_t offset;\n\
+    uint32_t format;\n\
+    uint64_t modifier;\n\
+    uint32_t handle;\n\
+    uint32_t reserved;\n\
+};\n\
 struct saeos_seat_event {\n\
     uint64_t timestamp_ns;\n\
     uint32_t kind;\n\
@@ -611,7 +625,8 @@ struct saeos_seat_event {\n\
 #define SAEOS_GPU_COMMIT SAEOS_DISPLAY_IOCTL(1, 0x16, 272)\n\
 #define SAEOS_GPU_SUBMIT SAEOS_DISPLAY_IOCTL(1, 0x17, 536)\n\
 #define SAEOS_GPU_RESULT SAEOS_DISPLAY_IOCTL(2, 0x18, 280)\n\
-#define SAEOS_GPU_TOPOLOGY SAEOS_DISPLAY_IOCTL(2, 0x19, 264)",
+#define SAEOS_GPU_TOPOLOGY SAEOS_DISPLAY_IOCTL(2, 0x19, 264)\n\
+#define SAEOS_GPU_IMPORT_DMABUF SAEOS_DISPLAY_IOCTL(3, 0x1a, 48)",
             mid_macros: "",
             post_macros: "",
         },
@@ -718,7 +733,7 @@ struct ucred {\n\
         },
         "poll.h" => HeaderTemplate {
             guard: Some("_SAEOS_POLL_H"),
-            includes: &["<stddef.h>", "<stdint.h>"],
+            includes: &["<stddef.h>", "<stdint.h>", "<signal.h>", "<time.h>"],
             pre_decls: "",
             mid_macros: "",
             post_macros: "",
