@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <locale.h>
+#include <math.h>
 #include <search.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -106,6 +107,50 @@ static int path_descriptors(void)
     return 0;
 }
 
+static int stage9_extensions(void)
+{
+    int dupfd = dup(STDIN_FILENO);
+    if (dupfd < 0 || fcntl(STDIN_FILENO, F_DUPFD_QUERY, dupfd) != 1)
+        return 1;
+    if (fcntl(STDIN_FILENO, F_DUPFD_QUERY, STDOUT_FILENO) != 0)
+        return 2;
+    if (close(dupfd) != 0)
+        return 3;
+
+    const char *text = "polaris";
+    if (strchrnul(text, 'r') != text + 4 || *strchrnul(text, 'z') != '\0')
+        return 4;
+
+    if (rint(2.5) != 2.0 || rintf(3.5f) != 4.0f)
+        return 5;
+    if (lrint(3.5) != 4L || lrintf(2.5f) != 2L)
+        return 6;
+    if (llrint(-2.5) != -2LL || llrintf(-3.5f) != -4LL)
+        return 7;
+    if (llround(2.5) != 3LL || llroundf(-2.5f) != -3LL)
+        return 8;
+    if (fma(2.0, 3.0, 4.0) != 10.0 || fmaf(2.0f, 3.0f, 4.0f) != 10.0f)
+        return 9;
+    double s = -1.0, c = -1.0;
+    sincos(0.0, &s, &c);
+    if (s != 0.0 || c != 1.0)
+        return 10;
+
+    char *buf = NULL;
+    size_t len = 0;
+    FILE *mem = open_memstream(&buf, &len);
+    if (!mem || fprintf(mem, "gpu=%x", 0x67df) != 8)
+        return 11;
+    if (fflush(mem) != 0 || len != 8 || strcmp(buf, "gpu=67df") != 0)
+        return 12;
+    if (fseek(mem, 10, SEEK_SET) != 0 || fputc('!', mem) != '!')
+        return 13;
+    if (fclose(mem) != 0 || len != 11 || memcmp(buf, "gpu=67df\0\0!", 12) != 0)
+        return 14;
+    free(buf);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     int result;
@@ -120,6 +165,8 @@ int main(int argc, char **argv)
         return 20 + result;
     if ((result = path_descriptors()))
         return 30 + result;
+    if ((result = stage9_extensions()))
+        return 50 + result;
     if (getpagesize() != 4096 || SYS_getpid != 39)
         return 40;
     /* The test gives the number of CPUs. */

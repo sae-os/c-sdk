@@ -20,6 +20,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <locale.h>
+#include <math.h>
 #include <pwd.h>
 #include <grp.h>
 #include <saeos/abi.h>
@@ -81,3 +82,5 @@ _Static_assert(sizeof(struct termios) == 36 && NCCS == 19, "termios ABI");
 _Static_assert(TIOCSWINSZ == 0x5414 && B38400 == 0000017 && VINTR == 0 && VERASE == 2
                    && VTIME == 5 && VMIN == 6,
                "termios and ioctl constants");
+static_assert(F_DUPFD_QUERY == 1027, "F_DUPFD_QUERY constant");
+static_assert(M_PI_2 > 1.57 && M_PI_4 > 0.78 && M_LOG2E > 1.44, "math constants");

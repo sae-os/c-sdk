@@ -627,7 +627,7 @@ struct saeos_seat_event {\n\
             includes: &[],
             pre_decls: "",
             mid_macros: "\
-#define M_PI 3.14159265358979323846\n#define M_LN2 0.69314718055994530942\n#define M_SQRT2 1.41421356237309504880\n#define HUGE_VAL (__builtin_huge_val())\n\
+#define M_PI_2 1.57079632679489661923\n#define M_PI_4 0.78539816339744830962\n#define M_LOG2E 1.44269504088896340736\n#define M_PI 3.14159265358979323846\n#define M_LN2 0.69314718055994530942\n#define M_SQRT2 1.41421356237309504880\n#define HUGE_VAL (__builtin_huge_val())\n\
 #define HUGE_VALF (__builtin_huge_valf())\n\
 #define INFINITY (__builtin_inff())\n\
 #define NAN (__builtin_nanf(\"\"))\n\
@@ -785,6 +785,9 @@ struct ar_hdr {
             guard: None,
             includes: &[],
             pre_decls: "\
+#if !defined(__cplusplus) && !defined(static_assert) && __STDC_VERSION__ < 202311L
+#define static_assert _Static_assert
+#endif
 #ifdef assert
 #undef assert
 #endif",
@@ -821,7 +824,7 @@ struct ar_hdr {
         "fcntl.h" => HeaderTemplate {
             guard: Some("_SAEOS_FCNTL_H"),
             includes: &["<sys/types.h>"],
-            pre_decls: "struct flock { short l_type; short l_whence; off_t l_start; off_t l_len; pid_t l_pid; };\n#define F_RDLCK 0\n#define F_WRLCK 1\n#define F_UNLCK 2\n#define F_GETLK 5\n#define F_SETLK 6\n#define F_SETLKW 7\n#define F_DUPFD_CLOEXEC 1030\n#define F_ADD_SEALS 1033\n#define F_GET_SEALS 1034\n#define F_SEAL_SEAL 0x0001\n#define F_SEAL_SHRINK 0x0002\n#define F_SEAL_GROW 0x0004\n#define F_SEAL_WRITE 0x0008\n#define AT_FDCWD (-100)\n#define AT_SYMLINK_NOFOLLOW 0x100\n#define AT_REMOVEDIR 0x200\n#define AT_EACCESS 0x200\n#define AT_SYMLINK_FOLLOW 0x400\n#define AT_EMPTY_PATH 0x1000\n#define O_NOCTTY 0400\n#define O_DSYNC 010000\n#define O_NOFOLLOW 0400000\n#define O_SYNC 04010000",
+            pre_decls: "struct flock { short l_type; short l_whence; off_t l_start; off_t l_len; pid_t l_pid; };\n#define F_RDLCK 0\n#define F_WRLCK 1\n#define F_UNLCK 2\n#define F_GETLK 5\n#define F_SETLK 6\n#define F_SETLKW 7\n#define F_DUPFD_QUERY 1027\n#define F_DUPFD_CLOEXEC 1030\n#define F_ADD_SEALS 1033\n#define F_GET_SEALS 1034\n#define F_SEAL_SEAL 0x0001\n#define F_SEAL_SHRINK 0x0002\n#define F_SEAL_GROW 0x0004\n#define F_SEAL_WRITE 0x0008\n#define AT_FDCWD (-100)\n#define AT_SYMLINK_NOFOLLOW 0x100\n#define AT_REMOVEDIR 0x200\n#define AT_EACCESS 0x200\n#define AT_SYMLINK_FOLLOW 0x400\n#define AT_EMPTY_PATH 0x1000\n#define O_NOCTTY 0400\n#define O_DSYNC 010000\n#define O_NOFOLLOW 0400000\n#define O_SYNC 04010000",
             mid_macros: "",
             post_macros: "",
         },

@@ -1,0 +1,13 @@
+fma
+fmaf
+llrint
+llrintf
+llround
+llroundf
+lrint
+lrintf
+rint
+rintf
+open_memstream
+sincos
+strchrnul
