@@ -38,6 +38,7 @@ const INTERNAL_EXPORTS: &[&str] = &[
     "saeos_main",
     "saeos_sigreturn",
     "__cxa_atexit",
+    "__cxa_finalize",
     "__cxa_thread_atexit",
     "_Unwind_GetIP",
     "_Unwind_SetIP",

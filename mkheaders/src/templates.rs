@@ -15,9 +15,9 @@ pub fn template_for(header: &str) -> HeaderTemplate {
     match header {
         "sys/un.h" => HeaderTemplate {
             guard: Some("_SAEOS_SYS_UN_H"),
-            includes: &["<sys/socket.h>"],
+            includes: &["<stddef.h>", "<string.h>", "<sys/socket.h>"],
             pre_decls: "struct sockaddr_un { unsigned short sun_family; char sun_path[108]; };",
-            mid_macros: "",
+            mid_macros: "#define SUN_LEN(address) (offsetof(struct sockaddr_un, sun_path) + strlen((address)->sun_path))",
             post_macros: "",
         },
         "sys/uio.h" => HeaderTemplate {
@@ -137,29 +137,8 @@ static inline int catclose(nl_catd cat) { (void)cat; return -1; }",
         "glob.h" => HeaderTemplate {
             guard: Some("_SAEOS_GLOB_H"),
             includes: &["<stddef.h>"],
-            pre_decls: "\
-typedef struct {
-    size_t gl_pathc;
-    char **gl_pathv;
-    size_t gl_offs;
-} glob_t;
-#define GLOB_ERR      (1 << 0)
-#define GLOB_MARK     (1 << 1)
-#define GLOB_NOSORT   (1 << 2)
-#define GLOB_DOOFFS   (1 << 3)
-#define GLOB_NOCHECK  (1 << 4)
-#define GLOB_APPEND   (1 << 5)
-#define GLOB_NOESCAPE (1 << 6)
-#define GLOB_NOSPACE  1
-#define GLOB_ABORTED  2
-#define GLOB_NOMATCH  3",
-            mid_macros: "\
-static inline int glob(const char *pattern, int flags, int (*errfunc)(const char *, int), glob_t *pglob) {
-    (void)pattern; (void)flags; (void)errfunc;
-    if (pglob) { pglob->gl_pathc = 0; pglob->gl_pathv = (char **)0; pglob->gl_offs = 0; }
-    return GLOB_NOMATCH;
-}
-static inline void globfree(glob_t *pglob) { (void)pglob; }",
+            pre_decls: "",
+            mid_macros: "",
             post_macros: "",
         },
         "langinfo.h" => HeaderTemplate {
@@ -1008,6 +987,14 @@ void *memset(void *, int, size_t);
 int memcmp(const void *, const void *, size_t);",
             post_macros: "",
         },
+        // Old name of string.h. glibc and musl still accept it.
+        "memory.h" => HeaderTemplate {
+            guard: Some("_SAEOS_MEMORY_H"),
+            includes: &["<string.h>"],
+            pre_decls: "",
+            mid_macros: "",
+            post_macros: "",
+        },
         "strings.h" => HeaderTemplate {
             guard: Some("_SAEOS_STRINGS_H"),
             includes: &["<stddef.h>"],
@@ -1073,7 +1060,7 @@ int memcmp(const void *, const void *, size_t);",
         "sys/types.h" => HeaderTemplate {
             guard: Some("_SAEOS_SYS_TYPES_H"),
             includes: &["<stddef.h>"],
-            pre_decls: "typedef unsigned char u_char;\ntypedef unsigned short u_short;\ntypedef unsigned int u_int;\ntypedef unsigned long u_long;",
+            pre_decls: "typedef unsigned char u_char;\ntypedef unsigned short u_short;\ntypedef unsigned int u_int;\ntypedef unsigned int uint;\ntypedef unsigned long u_long;",
             mid_macros: "",
             post_macros: "",
         },
