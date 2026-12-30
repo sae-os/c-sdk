@@ -3,6 +3,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -106,6 +107,65 @@ static int writes_to_broken_pipe(void)
     if (send(fds[1], "x", 1, 0) != -1 || errno != EPIPE || broken_pipes != 2)
         return -1;
     return close(fds[1]);
+}
+
+/* Closing one direction ends the peer's input and leaves the other working. */
+static int shuts_down_socket(void)
+{
+    int fds[2];
+    char buffer[4];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) || send(fds[0], "ab", 2, 0) != 2 ||
+        shutdown(fds[0], SHUT_WR))
+        return -1;
+    errno = 0;
+    if (send(fds[0], "x", 1, MSG_NOSIGNAL) != -1 || errno != EPIPE)
+        return -1;
+    if (read(fds[1], buffer, 4) != 2 || read(fds[1], buffer, 4) != 0 ||
+        write(fds[1], "c", 1) != 1 || read(fds[0], buffer, 4) != 1)
+        return -1;
+    errno = 0;
+    if (shutdown(fds[0], 3) != -1 || errno != EINVAL)
+        return -1;
+    return close(fds[0]) || close(fds[1]);
+}
+
+static void returning_handler(int signum)
+{
+    if (signum == SIGABRT)
+        (void)!write(3, "h", 1);
+}
+
+/* abort ends the process whatever it did with SIGABRT, but runs a handler once. */
+static int aborts(void)
+{
+    for (int mode = 0; mode < 4; mode++) {
+        int fds[2], status;
+        char seen[4];
+        if (pipe(fds))
+            return -1;
+        pid_t child = fork();
+        if (child < 0)
+            return -1;
+        if (child == 0) {
+            sigset_t only;
+            if (dup2(fds[1], 3) != 3)
+                _exit(1);
+            if (fds[1] != 3)
+                close(fds[1]);
+            sigemptyset(&only);
+            sigaddset(&only, SIGABRT);
+            signal(SIGABRT, mode == 1 ? SIG_IGN : mode >= 2 ? returning_handler : SIG_DFL);
+            if (mode == 3 && sigprocmask(SIG_BLOCK, &only, NULL))
+                _exit(1);
+            abort();
+        }
+        close(fds[1]);
+        ssize_t handled = read(fds[0], seen, sizeof seen);
+        if (close(fds[0]) || waitpid(child, &status, 0) != child || !WIFSIGNALED(status) ||
+            WTERMSIG(status) != SIGABRT || handled != (mode >= 2))
+            return -1;
+    }
+    return 0;
 }
 
 int main(void)
@@ -218,6 +278,10 @@ int main(void)
         return 22;
     if (writes_to_broken_pipe())
         return 23;
+    if (aborts())
+        return 24;
+    if (shuts_down_socket())
+        return 25;
     puts("saeos C process: PASS");
     return 0;
 }
