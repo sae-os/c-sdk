@@ -7,12 +7,16 @@
 #include <math.h>
 #include <poll.h>
 #include <search.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <wchar.h>
 
@@ -226,6 +230,94 @@ static int math_functions(void)
     return 0;
 }
 
+/* Two descriptors of one object, as compositors use for keymaps, and a
+ * second process that finds it by name. */
+static int shared_memory(void)
+{
+    static const char name[] = "/linux-test";
+    struct stat status;
+    int writer = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
+    if (writer < 0 || shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600) != -1 || errno != EEXIST)
+        return 1;
+    int reader = shm_open(name, O_RDONLY, 0);
+    if (reader < 0 || ftruncate(writer, 8192) || fstat(reader, &status) || status.st_size != 8192 ||
+        !(fcntl(reader, F_GETFD) & FD_CLOEXEC))
+        return 2;
+    char *shared = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, writer, 0);
+    if (shared == MAP_FAILED)
+        return 3;
+    strcpy(shared + 4096, "parent");
+    pid_t child = fork();
+    if (child == 0) {
+        int fd = shm_open(name, O_RDWR, 0);
+        char *found = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (found == MAP_FAILED || strcmp(found + 4096, "parent"))
+            _exit(1);
+        strcpy(found, "child");
+        _exit(0);
+    }
+    int result;
+    if (child < 0 || waitpid(child, &result, 0) != child || result || strcmp(shared, "child"))
+        return 4;
+    if (shm_unlink(name) || shm_unlink(name) != -1 || errno != ENOENT ||
+        shm_open(name, O_RDWR, 0) != -1 || errno != ENOENT)
+        return 5;
+    if (fchmod(writer, 0) || fstat(reader, &status) || status.st_mode & 0777)
+        return 6;
+    const char *view = mmap(NULL, 8192, PROT_READ, MAP_PRIVATE, reader, 0);
+    if (view == MAP_FAILED || strcmp(view, "child") || strcmp(view + 4096, "parent") ||
+        mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, reader, 0) != MAP_FAILED ||
+        errno != EACCES)
+        return 7;
+    return munmap(shared, 8192) || close(writer) || close(reader) ? 8 : 0;
+}
+
+static volatile sig_atomic_t children;
+
+static void child_ended(int number)
+{
+    (void)number;
+    ++children;
+}
+
+/* foot blocks SIGCHLD except in epoll_pwait. The handler has to run before
+ * the call returns, and the old mask has to be back after it. */
+static int signal_during_epoll(void)
+{
+    struct epoll_event event;
+    struct sigaction action = { .sa_handler = child_ended, .sa_flags = SA_RESTART };
+    sigset_t blocked, old, during, after;
+    int epoll = epoll_create1(EPOLL_CLOEXEC);
+    sigemptyset(&blocked);
+    sigaddset(&blocked, SIGCHLD);
+    sigemptyset(&during);
+    if (epoll < 0 || sigaction(SIGCHLD, &action, NULL) || sigprocmask(SIG_BLOCK, &blocked, &old))
+        return 1;
+    for (int round = 0; round < 2; ++round) {
+        pid_t child = fork();
+        if (child == 0) {
+            /* First while the parent waits, then most likely before. */
+            usleep(round ? 0 : 50000);
+            _exit(0);
+        }
+        if (round)
+            usleep(50000);
+        if (child < 0 || children != round)
+            return 2;
+        if (epoll_pwait(epoll, &event, 1, 5000, &during) != -1 || errno != EINTR ||
+            children != round + 1)
+            return 3;
+        if (sigprocmask(SIG_BLOCK, NULL, &after) || !sigismember(&after, SIGCHLD) ||
+            waitpid(child, NULL, 0) != child)
+            return 4;
+    }
+    if (epoll_pwait(epoll, &event, 1, 0, &during) || sigprocmask(SIG_SETMASK, &old, &after) ||
+        !sigismember(&after, SIGCHLD))
+        return 5;
+    signal(SIGCHLD, SIG_DFL);
+    return close(epoll) ? 6 : 0;
+}
+
 int main(int argc, char **argv)
 {
     int result;
@@ -246,6 +338,10 @@ int main(int argc, char **argv)
         return 80 + result;
     if ((result = math_functions()))
         return 100 + result;
+    if ((result = shared_memory()))
+        return 110 + result;
+    if ((result = signal_during_epoll()))
+        return 120 + result;
     if (getpagesize() != 4096 || SYS_getpid != 39)
         return 40;
     /* The test gives the number of CPUs. */
