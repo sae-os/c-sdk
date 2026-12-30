@@ -1,9 +1,13 @@
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/select.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static volatile sig_atomic_t exits;
@@ -11,6 +15,97 @@ static void child_exit(int signum)
 {
     if (signum == SIGCHLD)
         ++exits;
+}
+
+/*
+ * A stop and a continue neither end a timed wait nor extend it, and leave the
+ * caller's signal mask alone.
+ */
+static int waits_across_stop(void)
+{
+    const struct timespec tick = { .tv_nsec = 200000000 };
+    for (int kind = 0; kind < 3; ++kind) {
+        pid_t child = fork();
+        if (child < 0)
+            return -1;
+        if (child == 0) {
+            const struct timespec wait = { .tv_nsec = 700000000 };
+            struct timespec start, end;
+            sigset_t blocked, empty, current;
+            sigemptyset(&empty);
+            sigemptyset(&blocked);
+            sigaddset(&blocked, SIGUSR1);
+            if (sigprocmask(SIG_SETMASK, &blocked, NULL) || clock_gettime(CLOCK_MONOTONIC, &start))
+                _exit(1);
+            int result = kind == 0 ? nanosleep(&wait, NULL)
+                : kind == 1        ? poll(NULL, 0, 700)
+                                   : pselect(0, NULL, NULL, NULL, &wait, &empty);
+            if (result || clock_gettime(CLOCK_MONOTONIC, &end) ||
+                sigprocmask(SIG_SETMASK, NULL, &current) || !sigismember(&current, SIGUSR1))
+                _exit(2);
+            long elapsed = (end.tv_sec - start.tv_sec) * 1000 +
+                (end.tv_nsec - start.tv_nsec) / 1000000;
+            /* Starting over would take at least 1100 ms. */
+            _exit(elapsed < 700 || elapsed >= 1050 ? 3 : 0);
+        }
+        int status;
+        nanosleep(&tick, NULL);
+        if (kill(child, SIGSTOP) || waitpid(child, &status, WUNTRACED) != child ||
+            !WIFSTOPPED(status))
+            return -1;
+        nanosleep(&tick, NULL);
+        if (kill(child, SIGCONT) || waitpid(child, &status, 0) != child ||
+            !WIFEXITED(status) || WEXITSTATUS(status))
+            return -1;
+    }
+    return 0;
+}
+
+static volatile sig_atomic_t broken_pipes;
+static void broken_pipe(int signum)
+{
+    if (signum == SIGPIPE)
+        ++broken_pipes;
+}
+
+/* Writing without a reader ends a program, unless it handles SIGPIPE. */
+static int writes_to_broken_pipe(void)
+{
+    int fds[2], status;
+    if (pipe(fds) || close(fds[0]))
+        return -1;
+    pid_t child = fork();
+    if (child < 0)
+        return -1;
+    if (child == 0) {
+        signal(SIGPIPE, SIG_DFL);
+        (void)!write(fds[1], "x", 1);
+        _exit(0);
+    }
+    if (waitpid(child, &status, 0) != child || !WIFSIGNALED(status) || WTERMSIG(status) != SIGPIPE)
+        return -1;
+    const struct sigaction action = { .sa_handler = broken_pipe };
+    if (sigaction(SIGPIPE, &action, NULL))
+        return -1;
+    errno = 0;
+    if (write(fds[1], "x", 1) != -1 || errno != EPIPE || broken_pipes != 1)
+        return -1;
+    signal(SIGPIPE, SIG_IGN);
+    errno = 0;
+    if (write(fds[1], "x", 1) != -1 || errno != EPIPE || broken_pipes != 1 || close(fds[1]))
+        return -1;
+
+    /* A socket raises it as well, except with MSG_NOSIGNAL. */
+    if (sigaction(SIGPIPE, &action, NULL) || socketpair(AF_UNIX, SOCK_STREAM, 0, fds) ||
+        close(fds[0]))
+        return -1;
+    errno = 0;
+    if (send(fds[1], "x", 1, MSG_NOSIGNAL) != -1 || errno != EPIPE || broken_pipes != 1)
+        return -1;
+    errno = 0;
+    if (send(fds[1], "x", 1, 0) != -1 || errno != EPIPE || broken_pipes != 2)
+        return -1;
+    return close(fds[1]);
 }
 
 int main(void)
@@ -94,6 +189,35 @@ int main(void)
     if (kill(child, SIGTERM) || waitpid(child, &status, 0) != child ||
         !WIFSIGNALED(status) || WTERMSIG(status) != SIGTERM)
         return 15;
+
+    /* Stop, continue, and end a process group, as a shell does. */
+    child = fork();
+    if (child < 0)
+        return 16;
+    if (child == 0) {
+        setpgid(0, 0);
+        for (;;)
+            nanosleep(&timeout, NULL);
+    }
+    if (setpgid(child, child) || killpg(child, SIGSTOP) ||
+        waitpid(child, &status, WUNTRACED) != child || !WIFSTOPPED(status) ||
+        WSTOPSIG(status) != SIGSTOP)
+        return 17;
+    if (killpg(child, SIGCONT) || waitpid(child, &status, WCONTINUED) != child ||
+        !WIFCONTINUED(status))
+        return 18;
+    if (killpg(child, SIGKILL) || waitpid(child, &status, 0) != child ||
+        !WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL)
+        return 19;
+    errno = 0;
+    if (killpg(-1, 0) != -1 || errno != EINVAL)
+        return 20;
+    if (waits_across_stop())
+        return 21;
+    if (strcmp(strsignal(SIGSTOP), "Stopped (signal)") || strcmp(strsignal(SIGTSTP), "Stopped"))
+        return 22;
+    if (writes_to_broken_pipe())
+        return 23;
     puts("saeos C process: PASS");
     return 0;
 }

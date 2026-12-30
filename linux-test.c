@@ -108,6 +108,32 @@ static int path_descriptors(void)
     return 0;
 }
 
+static int wide_strings(void)
+{
+    if (!setlocale(LC_ALL, "C.UTF-8"))
+        return 1;
+    if (mblen("\xc3\xa9x", 3) != 2 || mblen("x", 1) != 1 || mblen("", 1) != 0 ||
+        mblen(NULL, 0) != 0 || mblen("\xc3", 1) != -1)
+        return 2;
+    const wchar_t *wide = L"a\u00e9\u20ac";
+    char bytes[8];
+    memset(bytes, '#', sizeof bytes);
+    mbstate_t state = {0};
+    if (wcsrtombs(NULL, &wide, 0, &state) != 6 || !wide)
+        return 3;
+    /* A character that does not fit is left for the next call. */
+    if (wcsrtombs(bytes, &wide, 4, &state) != 3 || *wide != 0x20ac || bytes[3] != '#')
+        return 4;
+    if (wcsrtombs(bytes, &wide, sizeof bytes, &state) != 3 || wide ||
+        strcmp(bytes, "\xe2\x82\xac") != 0)
+        return 5;
+    if (wcsncmp(L"abc", L"abd", 2) != 0 || wcsncmp(L"abc", L"abd", 3) >= 0 ||
+        wcsncmp(L"b", L"a", 1) <= 0 || wcsncmp(L"a", L"a", 9) != 0 ||
+        wcsncmp(L"a", L"b", 0) != 0)
+        return 6;
+    return setlocale(LC_ALL, "C") ? 0 : 7;
+}
+
 static int stage9_extensions(void)
 {
     int dupfd = dup(STDIN_FILENO);
@@ -190,6 +216,8 @@ int main(int argc, char **argv)
         return 30 + result;
     if ((result = stage9_extensions()))
         return 50 + result;
+    if ((result = wide_strings()))
+        return 80 + result;
     if (getpagesize() != 4096 || SYS_getpid != 39)
         return 40;
     /* The test gives the number of CPUs. */

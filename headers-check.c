@@ -62,7 +62,8 @@ _Static_assert(ENOENT == 2 && EMFILE == 24 && ESPIPE == 29 && ENOTSUP == EOPNOTS
                "errno constants");
 _Static_assert(O_CREAT == 0100 && O_CLOEXEC == 02000000 && F_SETFD == 2,
                "fcntl constants");
-_Static_assert(SIGWINCH == 28 && SA_RESTART == 0x10000000 && WNOHANG == 1,
+_Static_assert(SIGWINCH == 28 && SA_RESTART == 0x10000000 && WNOHANG == 1
+                   && WUNTRACED == 2 && WCONTINUED == 8,
                "signal and wait constants");
 _Static_assert(ABI_VERSION == 1 && FORMAT_BGRX8888 == 1 && FORMAT_RGBX8888 == 2,
                "display ABI constants");
