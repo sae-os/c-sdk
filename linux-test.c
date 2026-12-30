@@ -200,6 +200,32 @@ static int stage9_extensions(void)
     return 0;
 }
 
+/* The functions of SAEOS_1.19. */
+static int math_functions(void)
+{
+    volatile double two = 2, half = 0.5;
+    volatile float twof = 2, halff = 0.5F;
+    int quotient;
+#define NEAR(value, expected) (fabs((double)(value) - (expected)) < 1e-6)
+    if (!NEAR(cbrt(two * 4), 2) || !NEAR(cbrtf(twof * 4), 2) ||
+        !NEAR(acosh(two), 1.3169578969) || !NEAR(acoshf(twof), 1.3169578969) ||
+        !NEAR(asinh(half), 0.4812118251) || !NEAR(asinhf(halff), 0.4812118251) ||
+        !NEAR(atanh(half), 0.5493061443) || !NEAR(atanhf(halff), 0.5493061443))
+        return 1;
+    if (!NEAR(erf(half), 0.5204998778) || !NEAR(erff(halff), 0.5204998778) ||
+        !NEAR(erfc(half), 0.4795001222) || !NEAR(erfcf(halff), 0.4795001222) ||
+        !NEAR(lgamma(half), 0.5723649429) || !NEAR(lgammaf(halff), 0.5723649429) ||
+        !NEAR(tgamma(two * 2), 6) || !NEAR(tgammaf(twof * 2), 6))
+        return 2;
+    if (nearbyint(two + half) != 2 || nearbyintf(twof * 3 + halff * 3) != 8 ||
+        ilogb(two * 4) != 3 || ilogbf(halff) != -1)
+        return 3;
+    if (!NEAR(remquo(two * 4, 3, &quotient), -1) || quotient != 3 ||
+        !NEAR(remquof(twof * 4, 3, &quotient), -1) || quotient != 3)
+        return 4;
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     int result;
@@ -218,6 +244,8 @@ int main(int argc, char **argv)
         return 50 + result;
     if ((result = wide_strings()))
         return 80 + result;
+    if ((result = math_functions()))
+        return 100 + result;
     if (getpagesize() != 4096 || SYS_getpid != 39)
         return 40;
     /* The test gives the number of CPUs. */

@@ -1,10 +1,59 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <glob.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+
+static int stop_at_error(const char *path, int error)
+{
+    (void)path;
+    return error;
+}
+
+/* glob: patterns in directories, order, flags and errors. */
+static int finds(void)
+{
+    static const char *const files[] = {
+        "/data/g/b.conf", "/data/g/a.conf", "/data/g/.hidden.conf", "/data/g/a*.txt", "/data/g/sub/c.conf",
+    };
+    glob_t result = { .gl_offs = 2 };
+    if (mkdir("/data/g", 0755) || mkdir("/data/g/sub", 0755))
+        return 1;
+    for (size_t i = 0; i < sizeof files / sizeof *files; ++i) {
+        FILE *file = fopen(files[i], "w");
+        if (!file || fclose(file))
+            return 2;
+    }
+    if (glob("/data/g/*.conf", GLOB_DOOFFS, NULL, &result) || result.gl_pathc != 2 ||
+        result.gl_pathv[0] || result.gl_pathv[1] || strcmp(result.gl_pathv[2], files[1]) ||
+        strcmp(result.gl_pathv[3], files[0]) || result.gl_pathv[4])
+        return 3;
+    if (glob("/data/*/s*/[!x].conf", GLOB_DOOFFS | GLOB_APPEND, NULL, &result) ||
+        result.gl_pathc != 3 || strcmp(result.gl_pathv[4], files[4]) || result.gl_pathv[5])
+        return 4;
+    globfree(&result);
+    if (glob("/data/g/s*", GLOB_MARK, NULL, &result) || result.gl_pathc != 1 ||
+        strcmp(result.gl_pathv[0], "/data/g/sub/"))
+        return 5;
+    globfree(&result);
+    if (glob("/data/g/a\\*.txt", 0, NULL, &result) || strcmp(result.gl_pathv[0], files[3]))
+        return 6;
+    globfree(&result);
+    if (glob("/data/g/none*", 0, stop_at_error, &result) != GLOB_NOMATCH || result.gl_pathc)
+        return 7;
+    globfree(&result);
+    if (glob("none*", GLOB_NOCHECK, NULL, &result) || strcmp(result.gl_pathv[0], "none*"))
+        return 8;
+    globfree(&result);
+    if (setenv("HOME", "/data/g", 1) || glob("~/sub/*", GLOB_TILDE, NULL, &result) ||
+        result.gl_pathc != 1 || strcmp(result.gl_pathv[0], files[4]))
+        return 9;
+    globfree(&result);
+    return 0;
+}
 
 int main(void)
 {
@@ -78,6 +127,11 @@ int main(void)
     fd = open("/data/output", O_RDONLY);
     if (fd < 0 || read(fd, block, 3) != 3 || memcmp(block, "abc", 3) || close(fd))
         return 15;
+    int failed = finds();
+    if (failed) {
+        printf("saeos C files: glob step %d failed\n", failed);
+        return 16;
+    }
     printf("saeos C files: %s (%zu bytes)\n", "PASS", total);
     return 0;
 }

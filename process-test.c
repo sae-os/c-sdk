@@ -168,6 +168,29 @@ static int aborts(void)
     return 0;
 }
 
+/* With SIG_IGN or SA_NOCLDWAIT, children leave no status. */
+static int discards_children(void)
+{
+    for (int kind = 0; kind < 2; ++kind) {
+        struct sigaction action = { .sa_handler = kind ? SIG_DFL : SIG_IGN,
+                                    .sa_flags = kind ? SA_NOCLDWAIT : 0 };
+        if (sigaction(SIGCHLD, &action, NULL))
+            return 1;
+        for (int i = 0; i < 20; ++i) {
+            pid_t child = fork();
+            if (child < 0)
+                return 2;
+            if (child == 0)
+                _exit(i);
+        }
+        /* Ends when the last child is gone. */
+        errno = 0;
+        if (waitpid(-1, NULL, 0) != -1 || errno != ECHILD)
+            return 3;
+    }
+    return signal(SIGCHLD, SIG_DFL) == SIG_ERR ? 4 : 0;
+}
+
 int main(void)
 {
     struct sigaction action = { .sa_handler = child_exit, .sa_flags = SA_RESTART };
@@ -282,6 +305,8 @@ int main(void)
         return 24;
     if (shuts_down_socket())
         return 25;
+    if (discards_children())
+        return 26;
     puts("saeos C process: PASS");
     return 0;
 }
