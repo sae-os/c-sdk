@@ -39,6 +39,7 @@ typedef struct {
 #define PT_INTERP 3
 #define PT_PHDR 6
 #define PT_TLS 7
+#define PT_GNU_EH_FRAME 0x6474e550
 #define PT_GNU_RELRO 0x6474e552
 #define PF_X 1
 #define PF_W 2
