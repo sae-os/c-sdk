@@ -5,14 +5,14 @@ int unrelated(void) { return 1; }
 extern void missing(void);
 void broken(void) { missing(); }
 #endif
-extern void *__dso_handle;
+extern char __dso_handle;
 extern int __cxa_thread_atexit(void (*)(void *), void *, void *);
 
 void key_cleanup(void *value) { *(int *)value = 17; }
 static void on_exit(void *value) { *(int *)value = 42; }
 int register_cleanup(int *value)
 {
-    return __cxa_thread_atexit(on_exit, value, __dso_handle);
+    return __cxa_thread_atexit(on_exit, value, &__dso_handle);
 }
 
 extern int optional(void) __attribute__((weak));
