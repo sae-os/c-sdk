@@ -5,6 +5,7 @@
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <netdb.h>
+#include <sys/fcntl.h>
 #include <sys/ioctl.h>
 #include <sys/klog.h>
 #include <search.h>
@@ -47,6 +48,7 @@ _Static_assert(sizeof(size_t) == 8 && sizeof(ssize_t) == 8, "x86-64 size ABI");
 _Static_assert(sizeof(mode_t) == 4 && sizeof(pid_t) == 4, "x86-64 id/mode ABI");
 _Static_assert(sizeof(struct stat) == 144 && offsetof(struct stat, st_mtim) == 88,
                "x86-64 stat ABI");
+_Static_assert(RAND_MAX >= 32767, "RAND_MAX");
 _Static_assert(sizeof(struct timespec) == 16 && offsetof(struct timespec, tv_nsec) == 8,
                "x86-64 timespec ABI");
 _Static_assert(sizeof(struct timeval) == 16 && offsetof(struct timeval, tv_usec) == 8,

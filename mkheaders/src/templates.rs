@@ -439,6 +439,14 @@ struct signalfd_siginfo {\n\
 #define SFD_CLOEXEC 02000000",
             post_macros: "",
         },
+        // Old name of fcntl.h. glibc and musl still accept it.
+        "sys/fcntl.h" => HeaderTemplate {
+            guard: Some("_SAEOS_SYS_FCNTL_H"),
+            includes: &["<fcntl.h>"],
+            pre_decls: "",
+            mid_macros: "",
+            post_macros: "",
+        },
         "sys/file.h" => HeaderTemplate {
             guard: Some("_SAEOS_SYS_FILE_H"),
             includes: &[],
