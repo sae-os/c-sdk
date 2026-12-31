@@ -23,7 +23,9 @@ case "$1" in
         canonical=build-aux
         options=(--without-guile --disable-nls --disable-load --disable-posix-spawn)
         target=make
-        export CPPFLAGS='-DPOSIX=1 -DNO_OUTPUT_SYNC=1'
+        # Make needs GLOB_ALTDIRFUNC, so it brings its own glob. Rename that
+        # one, since the static libc has the same names.
+        export CPPFLAGS='-DPOSIX=1 -DNO_OUTPUT_SYNC=1 -Dglob=make_glob -Dglobfree=make_globfree'
         # Configure cannot run target executables. Fork works on SaeOS,
         # but the configure probe for vfork must use the fork fallback.
         export ac_cv_func_fork_works=yes ac_cv_func_vfork_works=no
@@ -72,6 +74,8 @@ export RANLIB="${SAEOS_RANLIB:-llvm-ranlib}"
 rm -f "$target"
 unset MAKEFLAGS MFLAGS
 if [[ "$1" == make ]]; then
+    # The objects do not depend on CPPFLAGS.
+    make clean
     make -C lib -j "${SAEOS_PORT_JOBS:-4}" all
 fi
 make -j "${SAEOS_PORT_JOBS:-4}" "$target"
