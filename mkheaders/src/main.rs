@@ -732,7 +732,9 @@ libsaeos.o:
 
     #[test]
     fn generates_workspace_headers() {
-        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
             .parent()
             .unwrap()
             .parent()
