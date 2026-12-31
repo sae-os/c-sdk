@@ -22,6 +22,7 @@
 #include <glob.h>
 #include <inttypes.h>
 #include <locale.h>
+#include <malloc.h>
 #include <math.h>
 #include <memory.h>
 #include <pwd.h>
@@ -36,6 +37,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/select.h>
+#include <sys/soundcard.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/time.h>

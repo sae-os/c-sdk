@@ -1,0 +1,15 @@
+pthread_attr_getdetachstate
+pthread_attr_getstacksize
+pthread_attr_setstacksize
+pthread_getschedparam
+pthread_setschedparam
+recvfrom
+sched_get_priority_max
+sched_get_priority_min
+sendto
+sigtimedwait
+sigwaitinfo
+strsep
+swprintf
+vfork
+vswprintf

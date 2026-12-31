@@ -251,11 +251,65 @@ static void detaching(int rounds)
     CHECK(!pthread_join(thread, &result) && result == NULL);
 }
 
+/* Touches the given amount of its own stack, from the top down. */
+static void *use_stack(void *size)
+{
+    size_t length = (size_t)size;
+    volatile char *stack = __builtin_alloca(length);
+    for (size_t i = length; i >= 4096; i -= 4096)
+        stack[i - 1] = 1;
+    stack[0] = 1;
+    finished++;
+    return (void *)(long)stack[0];
+}
+
+static void stacks(void)
+{
+    const size_t large = 4 << 20;
+    pthread_t thread;
+    pthread_attr_t attr;
+    struct sched_param param = { .sched_priority = 1 };
+    size_t size;
+    int state, policy;
+    void *result;
+
+    CHECK(!pthread_attr_init(&attr) && !pthread_attr_getstacksize(&attr, &size) && size == 2 << 20);
+    CHECK(pthread_attr_setstacksize(&attr, PTHREAD_STACK_MIN - 1) == EINVAL);
+    CHECK(pthread_attr_setstacksize(&attr, SIZE_MAX) == EINVAL);
+    CHECK(!pthread_create(&thread, NULL, use_stack, (void *)(1 << 20)));
+    CHECK(!pthread_join(thread, &result) && result == (void *)1);
+
+    /* The size and the detach state keep each other, in both orders. */
+    CHECK(!pthread_attr_setstacksize(&attr, large));
+    CHECK(!pthread_create(&thread, &attr, use_stack, (void *)(large - 65536)));
+    CHECK(!pthread_join(thread, &result) && result == (void *)1);
+    CHECK(!pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED));
+    CHECK(!pthread_attr_getstacksize(&attr, &size) && size == large);
+    CHECK(!pthread_attr_init(&attr) &&
+          !pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED));
+    CHECK(!pthread_attr_setstacksize(&attr, large - 1));
+    CHECK(!pthread_attr_getstacksize(&attr, &size) && size == large);
+    CHECK(!pthread_attr_getdetachstate(&attr, &state) && state == PTHREAD_CREATE_DETACHED);
+    int before = finished;
+    CHECK(!pthread_create(&thread, &attr, use_stack, (void *)(large - 65536)));
+    CHECK(pthread_join(thread, &result) == EINVAL);
+    wait_for(&finished, before + 1);
+
+    CHECK(!pthread_getschedparam(pthread_self(), &policy, &param));
+    CHECK(policy == SCHED_OTHER && param.sched_priority == 0);
+    CHECK(!pthread_setschedparam(pthread_self(), SCHED_OTHER, &param));
+    param.sched_priority = sched_get_priority_max(SCHED_FIFO);
+    CHECK(param.sched_priority > sched_get_priority_min(SCHED_FIFO));
+    CHECK(pthread_setschedparam(pthread_self(), SCHED_FIFO, &param) == EPERM);
+    CHECK(sched_get_priority_max(9) == -1 && errno == EINVAL);
+}
+
 int main(void)
 {
     ownership();
     contention();
     detaching(200);
+    stacks();
     puts("saeos C threads: PASS");
     return 0;
 }

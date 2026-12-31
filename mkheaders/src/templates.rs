@@ -693,8 +693,30 @@ struct ucred {\n\
         "netinet/in.h" => HeaderTemplate {
             guard: Some("_SAEOS_NETINET_IN_H"),
             includes: &["<sys/socket.h>"],
-            pre_decls: "",
-            mid_macros: "",
+            // The types of IPv6, for programs that also know IPv4. The kernel
+            // refuses the family.
+            pre_decls: "\
+struct in6_addr {\n\
+    union { uint8_t __s6_addr[16]; uint16_t __s6_addr16[8]; uint32_t __s6_addr32[4]; } __in6_union;\n\
+};\n\
+struct sockaddr_in6 {\n\
+    uint16_t sin6_family;\n\
+    uint16_t sin6_port;\n\
+    uint32_t sin6_flowinfo;\n\
+    struct in6_addr sin6_addr;\n\
+    uint32_t sin6_scope_id;\n\
+};\n\
+struct ipv6_mreq { struct in6_addr ipv6mr_multiaddr; unsigned ipv6mr_interface; };",
+            mid_macros: "\
+#define s6_addr __in6_union.__s6_addr\n\
+#define s6_addr16 __in6_union.__s6_addr16\n\
+#define s6_addr32 __in6_union.__s6_addr32\n\
+#define IN6ADDR_ANY_INIT { { { 0 } } }\n\
+#define IN6ADDR_LOOPBACK_INIT { { { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 } } }\n\
+static const struct in6_addr in6addr_any __attribute__((__unused__)) = IN6ADDR_ANY_INIT;\n\
+static const struct in6_addr in6addr_loopback __attribute__((__unused__)) = IN6ADDR_LOOPBACK_INIT;\n\
+#define INADDR_BROADCAST ((in_addr_t)0xffffffff)\n\
+#define INADDR_NONE ((in_addr_t)0xffffffff)",
             post_macros: "",
         },
         "netinet/tcp.h" => HeaderTemplate {
@@ -752,9 +774,40 @@ struct winsize { unsigned short ws_row; unsigned short ws_col; unsigned short ws
 
         "pthread.h" => HeaderTemplate {
             guard: Some("_SAEOS_PTHREAD_H"),
-            includes: &["<stddef.h>", "<stdint.h>", "<time.h>"],
+            includes: &["<stddef.h>", "<stdint.h>", "<sched.h>", "<time.h>"],
             pre_decls: "",
             mid_macros: "#define PTHREAD_MUTEX_INITIALIZER 0\n#define PTHREAD_COND_INITIALIZER 0\n#define PTHREAD_RWLOCK_INITIALIZER 0\n#define PTHREAD_ONCE_INIT 0",
+            post_macros: "",
+        },
+        "malloc.h" => HeaderTemplate {
+            guard: Some("_SAEOS_MALLOC_H"),
+            includes: &["<stdlib.h>"],
+            pre_decls: "",
+            mid_macros: "",
+            post_macros: "",
+        },
+        // /dev/dsp plays only. The kernel refuses the calls for recording and
+        // for the space in the queue, but programs name them.
+        "sys/soundcard.h" => HeaderTemplate {
+            guard: Some("_SAEOS_SYS_SOUNDCARD_H"),
+            includes: &[],
+            pre_decls: "typedef struct { int fragments; int fragstotal; int fragsize; int bytes; } audio_buf_info;",
+            mid_macros: "\
+#define AFMT_QUERY 0\n\
+#define AFMT_U8 0x08\n\
+#define AFMT_S16_LE 0x10\n\
+#define AFMT_S16_BE 0x20\n\
+#define AFMT_S16_NE AFMT_S16_LE\n\
+#define SNDCTL_DSP_RESET 0x5000\n\
+#define SNDCTL_DSP_SYNC 0x5001\n\
+#define SNDCTL_DSP_SPEED 0xc0045002U\n\
+#define SNDCTL_DSP_SETFMT 0xc0045005U\n\
+#define SNDCTL_DSP_CHANNELS 0xc0045006U\n\
+#define SNDCTL_DSP_SETFRAGMENT 0xc004500aU\n\
+#define SNDCTL_DSP_GETFMTS 0x8004500bU\n\
+#define SNDCTL_DSP_GETOSPACE 0x8010500cU\n\
+#define SNDCTL_DSP_GETISPACE 0x8010500dU\n\
+#define SNDCTL_DSP_GETODELAY 0x80045017U",
             post_macros: "",
         },
         "alloca.h" => HeaderTemplate {
@@ -945,7 +998,7 @@ struct ar_hdr {
         "signal.h" => HeaderTemplate {
             guard: Some("_SAEOS_SIGNAL_H"),
             includes: &["<sys/types.h>"],
-            pre_decls: "",
+            pre_decls: "struct timespec;",
             mid_macros: "\
 #define _NSIG 65
 #define NSIG _NSIG
@@ -970,7 +1023,7 @@ struct ar_hdr {
         },
         "stdlib.h" => HeaderTemplate {
             guard: Some("_SAEOS_STDLIB_H"),
-            includes: &["<stddef.h>"],
+            includes: &["<stddef.h>", "<alloca.h>"],
             pre_decls: "",
             mid_macros: "#define MB_CUR_MAX (__saeos_mb_cur_max())\nlong double strtold(const char *, char **);",
             post_macros: "",

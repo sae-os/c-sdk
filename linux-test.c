@@ -1,10 +1,12 @@
 /* Functions that programs for Linux expect, such as ps of procps-ng. It
  * passes with glibc as well, which the expected values come from. */
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <locale.h>
 #include <math.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <search.h>
 #include <signal.h>
@@ -14,6 +16,7 @@
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -272,6 +275,85 @@ static int shared_memory(void)
     return munmap(shared, 8192) || close(writer) || close(reader) ? 8 : 0;
 }
 
+/* Signals taken without a handler, and the time that waiting takes. */
+static volatile sig_atomic_t handled;
+
+static void handle(int number)
+{
+    (void)number;
+    ++handled;
+}
+
+static int signal_wait(void)
+{
+    const struct timespec none = { 0 }, brief = { 0, 50000000 };
+    sigset_t set, old;
+    siginfo_t info;
+    int number;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR1);
+    /* The first process does not get signals that it has no handler for. */
+    if (signal(SIGUSR1, handle) == SIG_ERR || signal(SIGPIPE, handle) == SIG_ERR ||
+        sigprocmask(SIG_BLOCK, &set, &old))
+        return 1;
+    if (sigtimedwait(&set, &info, &none) != -1 || errno != EAGAIN ||
+        sigtimedwait(&set, &info, &brief) != -1 || errno != EAGAIN)
+        return 2;
+    kill(getpid(), SIGUSR1);
+    if (sigtimedwait(&set, &info, &none) != SIGUSR1 || info.si_signo != SIGUSR1 ||
+        sigtimedwait(&set, NULL, &none) != -1)
+        return 3;
+    pid_t child = vfork();
+    if (child == 0) {
+        kill(getppid(), SIGUSR1);
+        _exit(0);
+    }
+    if (child < 0 || sigwait(&set, &number) || number != SIGUSR1 ||
+        waitpid(child, &number, 0) != child || number)
+        return 4;
+    /* SIGPIPE of a write by this thread, which is how SDL avoids it. */
+    int ends[2];
+    sigaddset(&set, SIGPIPE);
+    sigprocmask(SIG_BLOCK, &set, NULL);
+    if (pipe(ends) || close(ends[0]) || write(ends[1], "", 1) != -1 || errno != EPIPE ||
+        sigtimedwait(&set, NULL, &none) != SIGPIPE || close(ends[1]))
+        return 5;
+    return sigprocmask(SIG_SETMASK, &old, NULL) || handled ? 6 : 0;
+}
+
+static int wide_format(void)
+{
+    char fields[] = "a,,b;", *rest = fields;
+    if (strcmp(strsep(&rest, ",;"), "a") || *strsep(&rest, ",;") ||
+        strcmp(strsep(&rest, ",;"), "b") || *strsep(&rest, ",;") || rest || strsep(&rest, ","))
+        return 4;
+    wchar_t text[16];
+    setlocale(LC_ALL, "C.UTF-8");
+    if (swprintf(text, 16, L"%ls %s %.2f", L"\u00e4b", "\u00f6", 1.5) != 9 ||
+        wcscmp(text, L"\u00e4b \u00f6 1.50"))
+        return 1;
+    if (swprintf(text, 4, L"%d", 123) != 3 || wcscmp(text, L"123") ||
+        swprintf(text, 3, L"%d", 123) != -1 || text[2] != 0)
+        return 2;
+    char narrow[8];
+    return snprintf(narrow, sizeof narrow, "%.3ls|", L"\u00e4\u00f6") != 3 ||
+                   strcmp(narrow, "\u00e4|")
+               ? 3
+               : 0;
+}
+
+/* The kernel of the test has no network, so this shows only that both report
+ * an error. */
+static int datagrams(void)
+{
+    struct sockaddr_in address = { .sin_family = AF_INET };
+    socklen_t length = sizeof address;
+    char data[4];
+    if (sendto(-1, "abc", 3, 0, (struct sockaddr *)&address, length) != -1)
+        return 1;
+    return recvfrom(-1, data, sizeof data, 0, (struct sockaddr *)&address, &length) != -1 ? 2 : 0;
+}
+
 static volatile sig_atomic_t children;
 
 static void child_ended(int number)
@@ -342,6 +424,12 @@ int main(int argc, char **argv)
         return 110 + result;
     if ((result = signal_during_epoll()))
         return 120 + result;
+    if ((result = signal_wait()))
+        return 130 + result;
+    if ((result = wide_format()))
+        return 140 + result;
+    if ((result = datagrams()))
+        return 150 + result;
     if (getpagesize() != 4096 || SYS_getpid != 39)
         return 40;
     /* The test gives the number of CPUs. */
