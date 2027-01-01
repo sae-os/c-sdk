@@ -8,6 +8,7 @@
 #include <math.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pthread.h>
 #include <search.h>
 #include <signal.h>
 #include <stdint.h>
@@ -400,6 +401,13 @@ static int signal_during_epoll(void)
     return close(epoll) ? 6 : 0;
 }
 
+static void *thread_ids(void *ids)
+{
+    ((pid_t *)ids)[0] = getpid();
+    ((pid_t *)ids)[1] = gettid();
+    return NULL;
+}
+
 int main(int argc, char **argv)
 {
     int result;
@@ -432,6 +440,12 @@ int main(int argc, char **argv)
         return 150 + result;
     if (getpagesize() != 4096 || SYS_getpid != 39)
         return 40;
+    pthread_t thread;
+    pid_t ids[2] = {0, 0};
+    if (pthread_create(&thread, NULL, thread_ids, ids) || pthread_join(thread, NULL))
+        return 42;
+    if (gettid() != getpid() || ids[0] != getpid() || ids[1] <= 0 || ids[1] == getpid())
+        return 43;
     /* The test gives the number of CPUs. */
     if (argc > 1 && sysconf(_SC_NPROCESSORS_ONLN) != atoi(argv[1]))
         return 41;
