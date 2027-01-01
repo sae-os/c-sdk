@@ -2,15 +2,19 @@
 // the first process, so each test gets a process of its own.
 #define _GNU_SOURCE
 #include <errno.h>
+#include <poll.h>
 #include <pthread.h>
 #include <setjmp.h>
+#include <sched.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
 
@@ -732,6 +736,166 @@ static void overflows(void)
     }
 }
 
+/* A signal for the whole process goes to one thread. The others must not
+   notice, even in calls that a handler would end. */
+static atomic_int early, ready;
+static void *wait_calmly(void *argument)
+{
+    struct timespec half = { .tv_nsec = 500000000 }, start, end;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    ready++;
+    int failed = (uintptr_t)argument % 2 ? nanosleep(&half, NULL) : poll(NULL, 0, 500);
+    clock_gettime(CLOCK_MONOTONIC, &end);
+    long ms = (end.tv_sec - start.tv_sec) * 1000 + (end.tv_nsec - start.tv_nsec) / 1000000;
+    if (failed || ms < 490 || ms > 900)
+        early++;
+    return NULL;
+}
+
+static void one_thread(void)
+{
+    pthread_t threads[6];
+    set(SIGUSR1, count, 0);
+    for (uintptr_t i = 0; i < 6; i++)
+        CHECK(!pthread_create(&threads[i], NULL, wait_calmly, (void *)i));
+    while (ready < 6)
+        sched_yield();
+    usleep(50000);
+    CHECK(!kill(getpid(), SIGUSR1));
+    for (int i = 0; i < 6; i++)
+        CHECK(!pthread_join(threads[i], NULL));
+    CHECK(calls == 1 && early <= 1);
+}
+
+/*
+ * Everything at once: threads that check their registers, block, repair faults
+ * and fork, while others send them signals.
+ */
+enum { VICTIMS = 8 };
+static atomic_int stop, sent, handled;
+static atomic_long victims[VICTIMS];
+
+static void disturb(int number, siginfo_t *info, void *pointer)
+{
+    uint32_t mxcsr;
+    (void)pointer;
+    __asm__ volatile("stmxcsr %0" : "=m"(mxcsr));
+    CHECK(info->si_signo == number && mxcsr == 0x1f80 && on_handler_stack());
+    mxcsr = 0x5f80;
+    __asm__ volatile("ldmxcsr %0\n fninit\n fld1\n"
+                     "pcmpeqd %%xmm0, %%xmm0\n movdqa %%xmm0, %%xmm1\n movdqa %%xmm0, %%xmm2\n"
+                     "movdqa %%xmm0, %%xmm7\n movdqa %%xmm0, %%xmm8\n movdqa %%xmm0, %%xmm15"
+                     : : "m"(mxcsr) : "xmm0", "xmm1", "xmm2", "xmm7", "xmm8", "xmm15");
+    handled++;
+}
+
+/* All registers hold `seed` plus their number for a while. Returns the number of
+   wrong ones. */
+uint64_t check_registers(uint64_t seed, uint64_t turns);
+#define EACH(do) do(rax, 1) do(rbx, 2) do(rdx, 3) do(rbp, 4) do(rsi, 5) do(r8, 6) do(r9, 7) \
+    do(r10, 8) do(r11, 9) do(r12, 10) do(r13, 11) do(r14, 12) do(r15, 13)
+#define LOAD(reg, n) "lea " #n "(%rdi), %" #reg "\n"
+#define COMPARE(reg, n) "sub $" #n ", %" #reg "\n cmp %rdi, %" #reg "\n je 1f\n incq (%rsp)\n1:\n"
+__asm__(".globl check_registers\ncheck_registers:\n"
+        "push %rbx\n push %rbp\n push %r12\n push %r13\n push %r14\n push %r15\n push $0\n"
+        "mov %rsi, %rcx\n"
+        "movq %rdi, %xmm0\n movq %rdi, %xmm8\n movq %rdi, %xmm15\n movq %rdi, %mm3\n"
+        EACH(LOAD) "stc\n"
+        "0: dec %rcx\n jnz 0b\n"
+        "jc 1f\n incq (%rsp)\n1:\n" EACH(COMPARE)
+        "movq %xmm0, %rax\n cmp %rdi, %rax\n je 1f\n incq (%rsp)\n1:\n"
+        "movq %xmm8, %rax\n cmp %rdi, %rax\n je 1f\n incq (%rsp)\n1:\n"
+        "movq %xmm15, %rax\n cmp %rdi, %rax\n je 1f\n incq (%rsp)\n1:\n"
+        "movq %mm3, %rax\n cmp %rdi, %rax\n je 1f\n incq (%rsp)\n1:\n emms\n"
+        "pop %rax\n pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %rbp\n pop %rbx\n ret");
+
+static void *victim(void *argument)
+{
+    uintptr_t self = (uintptr_t)argument;
+    char *memory = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    int fds[2];
+    use_handler_stack();
+    CHECK(memory != MAP_FAILED && !pipe(fds));
+    victims[self] = (long)pthread_self();
+    for (uint64_t turn = 0; !stop; turn++) {
+        switch (self % 4) {
+        case 0:
+        case 1:
+            CHECK(!check_registers(turn * 0x123456789abcdef + self, 20000));
+            break;
+        case 2:
+            /* SIGSEGV repairs this, and other signals come in between. */
+            memory[turn % 4096] = (char)turn;
+            CHECK(memory[turn % 4096] == (char)turn && !mprotect(memory, 4096, PROT_NONE));
+            break;
+        case 3: {
+            /* A read that the handlers interrupt and restart. */
+            char byte = 0;
+            pid_t child = fork();
+            CHECK(child >= 0);
+            if (!child) {
+                raise(SIGUSR2);
+                _exit(write(fds[1], "x", 1) != 1);
+            }
+            int status;
+            CHECK(read(fds[0], &byte, 1) == 1 && byte == 'x');
+            CHECK(waitpid(child, &status, 0) == child && !status);
+            break;
+        }
+        }
+    }
+    victims[self] = 0;
+    return NULL;
+}
+
+/* The number of a thread is its pthread_t. */
+static void signal_thread(long thread, int number)
+{
+    long result = 234;
+    __asm__ volatile("syscall" : "+a"(result)
+                     : "D"((long)getpid()), "S"(thread), "d"((long)number) : "rcx", "r11", "memory");
+    CHECK(!result || result == -ESRCH);
+}
+
+static void *sender(void *argument)
+{
+    uint64_t x = (uintptr_t)argument + 1;
+    /* A signal for the whole process can land here. */
+    use_handler_stack();
+    while (!stop) {
+        x ^= x << 13, x ^= x >> 7, x ^= x << 17;
+        int number = x & 64 ? SIGUSR1 : SIGUSR2;
+        long target = victims[x % VICTIMS];
+        if (x % 16 == 15)
+            kill(getpid(), number);
+        else if (target)
+            signal_thread(target, number);
+        sent++;
+        if (x % 8 == 7)
+            sched_yield();
+    }
+    return NULL;
+}
+
+static void stress(void)
+{
+    pthread_t threads[VICTIMS + 2];
+    use_handler_stack();
+    set_info(SIGUSR1, disturb, SA_ONSTACK | SA_RESTART);
+    set_info(SIGUSR2, disturb, SA_ONSTACK | SA_RESTART);
+    set_info(SIGSEGV, allow_page, SA_ONSTACK);
+    for (uintptr_t i = 0; i < VICTIMS + 2; i++)
+        CHECK(!pthread_create(&threads[i], NULL, i < VICTIMS ? victim : sender, (void *)i));
+    struct timespec left = { .tv_sec = 5 };
+    while (nanosleep(&left, &left))
+        CHECK(errno == EINTR);
+    stop = 1;
+    for (int i = 0; i < VICTIMS + 2; i++)
+        CHECK(!pthread_join(threads[i], NULL));
+    printf("signal-test: %d signals sent, %d handled\n", sent, handled);
+    CHECK(handled > 1000);
+}
+
 /*
  * Frames that no handler left. Calling rt_sigreturn with one of them must end
  * this process or continue at `landing`, and never harm the kernel.
@@ -946,6 +1110,8 @@ static const struct {
     { "handler stacks", handler_stacks },
     { "inherited stacks", inherited_stacks },
     { "stack overflows", overflows },
+    { "one thread", one_thread },
+    { "stress", stress },
     { "nested task flag", nested_task_flag },
     { "bad frames", bad_frames },
     { "forged frames", forged_frames },
