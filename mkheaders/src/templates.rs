@@ -1006,6 +1006,33 @@ struct ar_hdr {
 #define SIG_IGN ((__saeos_sighandler_t)1)
 #define SIG_ERR ((__saeos_sighandler_t)-1)
 
+/* si_code. SaeOS does not tell who sent a signal. */
+#define SI_USER 0
+#define SI_KERNEL 128
+#define ILL_ILLOPC 1
+#define ILL_ILLOPN 2
+#define ILL_ILLADR 3
+#define ILL_ILLTRP 4
+#define ILL_PRVOPC 5
+#define ILL_PRVREG 6
+#define ILL_COPROC 7
+#define ILL_BADSTK 8
+#define FPE_INTDIV 1
+#define FPE_INTOVF 2
+#define FPE_FLTDIV 3
+#define FPE_FLTOVF 4
+#define FPE_FLTUND 5
+#define FPE_FLTRES 6
+#define FPE_FLTINV 7
+#define FPE_FLTSUB 8
+#define SEGV_MAPERR 1
+#define SEGV_ACCERR 2
+#define BUS_ADRALN 1
+#define BUS_ADRERR 2
+#define BUS_OBJERR 3
+#define TRAP_BRKPT 1
+#define TRAP_TRACE 2
+
 typedef long long greg_t;
 typedef greg_t gregset_t[23];
 /* The registers in gregset_t. Programs use these names for other things too. */

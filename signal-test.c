@@ -2,6 +2,7 @@
 // the first process, so each test gets a process of its own.
 #define _GNU_SOURCE
 #include <errno.h>
+#include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdint.h>
@@ -297,6 +298,285 @@ static void no_stack(void)
     CHECK(in_child(no_stack_child) == SIGSEGV);
 }
 
+/* Real faults. `escape_info` leaves the handler, as the fault would repeat. */
+static void escape_info(int number, siginfo_t *info, void *pointer)
+{
+    remember(number, info, pointer);
+    longjmp(escape, 1);
+}
+
+static void set_info(int number, void (*handler)(int, siginfo_t *, void *), int flags)
+{
+    struct sigaction action = { .sa_sigaction = handler, .sa_flags = SA_SIGINFO | flags };
+    CHECK(!sigaction(number, &action, NULL));
+}
+
+static char *page;
+static volatile int zero;
+#define NON_CANONICAL ((char *)0x8000000000000000)
+
+static void read_null(void) { (void)*(volatile char *)16; }
+static void write_hole(void) { *(volatile char *)(page + 4096) = 1; }
+static void read_kernel(void) { (void)*(volatile char *)0xffffffff80000000; }
+static void write_read_only(void) { page[7] = 1; }
+static void read_forbidden(void) { mprotect(page, 4096, PROT_NONE); (void)*(volatile char *)page; }
+static void write_code(void) { *(volatile char *)write_code = 1; }
+static void run_data(void) { ((void (*)(void))page)(); }
+static void run_null(void) { ((void (*)(void))(uintptr_t)zero)(); }
+static void read_non_canonical(void) { (void)*(volatile char *)NON_CANONICAL; }
+static void privileged(void) { __asm__ volatile("hlt"); }
+static void old_syscall(void) { __asm__ volatile("int $0x80"); }
+static void undefined(void) { __asm__ volatile("ud2"); }
+static void divide(void)
+{
+    __asm__ volatile("xorl %%edx, %%edx\n movl $1, %%eax\n divl %0" : : "m"(zero) : "eax", "edx");
+}
+static void breakpoint(void) { __asm__ volatile("int3"); }
+static void single_step(void)
+{
+    __asm__ volatile("pushfq\n orq $0x100, (%%rsp)\n popfq\n nop\n nop" : : : "cc", "memory");
+}
+static void icebp(void) { __asm__ volatile(".byte 0xf1"); }
+static void x87_divide(void)
+{
+    uint16_t control = 0x37f & ~4;
+    __asm__ volatile("fldcw %0\n fld1\n fldz\n fdivrp\n fwait" : : "m"(control));
+}
+static void sse(unsigned unmasked, double a, double b, int divides)
+{
+    uint32_t mxcsr = 0x1f80 & ~unmasked;
+    __asm__ volatile("ldmxcsr %0" : : "m"(mxcsr));
+    if (divides)
+        __asm__ volatile("divsd %1, %0" : "+x"(a) : "x"(b));
+    else
+        __asm__ volatile("mulsd %1, %0" : "+x"(a) : "x"(b));
+}
+static void sse_divide(void) { sse(0x200, 1, 0, 1); }
+static void sse_invalid(void) { sse(0x80, 0, 0, 1); }
+static void sse_overflow(void) { sse(0x400, 1e300, 1e300, 0); }
+static void sse_underflow(void) { sse(0x800, 1e-300, 1e-300, 0); }
+static void sse_inexact(void) { sse(0x1000, 1, 3, 1); }
+static void bad_stack_access(void)
+{
+    __asm__ volatile("mov %%rsp, %%rbx\n mov %0, %%rbp\n mov (%%rbp), %%rax"
+                     : : "r"(NON_CANONICAL) : "rax", "rbx", "memory");
+}
+
+enum { NOWHERE, AT_RIP, AT_PAGE, AT_VALUE };
+static const struct {
+    const char *name;
+    void (*run)(void);
+    int number, code, where;
+    intptr_t address;
+    int trap, error; /* -1 if the CPU decides */
+} causes[] = {
+    { "read null", read_null, SIGSEGV, SEGV_MAPERR, AT_VALUE, 16, 14, 4 },
+    { "write a hole", write_hole, SIGSEGV, SEGV_MAPERR, AT_PAGE, 4096, 14, 6 },
+    { "read the kernel", read_kernel, SIGSEGV, SEGV_MAPERR, AT_VALUE, -0x80000000l, 14, 5 },
+    { "write read-only", write_read_only, SIGSEGV, SEGV_ACCERR, AT_PAGE, 7, 14, -1 },
+    { "read PROT_NONE", read_forbidden, SIGSEGV, SEGV_ACCERR, AT_PAGE, 0, 14, -1 },
+    { "write code", write_code, SIGSEGV, SEGV_ACCERR, AT_VALUE, (intptr_t)write_code, 14, 7 },
+    { "run data", run_data, SIGSEGV, SEGV_ACCERR, AT_PAGE, 0, 14, -1 },
+    { "run null", run_null, SIGSEGV, SEGV_MAPERR, AT_VALUE, 0, 14, 20 },
+    { "non-canonical", read_non_canonical, SIGSEGV, SI_KERNEL, NOWHERE, 0, 13, 0 },
+    { "hlt", privileged, SIGSEGV, SI_KERNEL, NOWHERE, 0, 13, 0 },
+    { "int 0x80", old_syscall, SIGSEGV, SI_KERNEL, NOWHERE, 0, 13, -1 },
+    { "stack segment", bad_stack_access, SIGBUS, SI_KERNEL, NOWHERE, 0, 12, 0 },
+    { "ud2", undefined, SIGILL, ILL_ILLOPN, AT_RIP, 0, 6, 0 },
+    { "divide", divide, SIGFPE, FPE_INTDIV, AT_RIP, 0, 0, 0 },
+    { "int3", breakpoint, SIGTRAP, SI_KERNEL, NOWHERE, 0, 3, 0 },
+    { "single step", single_step, SIGTRAP, TRAP_TRACE, AT_RIP, 0, 1, 0 },
+    { "int1", icebp, SIGTRAP, TRAP_BRKPT, AT_RIP, 0, 1, 0 },
+    { "x87 divide", x87_divide, SIGFPE, FPE_FLTDIV, AT_RIP, 0, 16, 0 },
+    { "SSE divide", sse_divide, SIGFPE, FPE_FLTDIV, AT_RIP, 0, 19, 0 },
+    { "SSE invalid", sse_invalid, SIGFPE, FPE_FLTINV, AT_RIP, 0, 19, 0 },
+    { "SSE overflow", sse_overflow, SIGFPE, FPE_FLTOVF, AT_RIP, 0, 19, 0 },
+    { "SSE underflow", sse_underflow, SIGFPE, FPE_FLTUND, AT_RIP, 0, 19, 0 },
+    { "SSE inexact", sse_inexact, SIGFPE, FPE_FLTRES, AT_RIP, 0, 19, 0 },
+};
+static int cause;
+
+static void catch_cause(void)
+{
+    greg_t *regs = context.uc_mcontext.gregs;
+    page = mmap(NULL, 8192, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(page != MAP_FAILED && !munmap(page + 4096, 4096));
+    set_info(causes[cause].number, escape_info, 0);
+    if (!setjmp(escape)) {
+        causes[cause].run();
+        CHECK(!"no fault");
+    }
+    uintptr_t address = causes[cause].address;
+    if (causes[cause].where == AT_PAGE)
+        address += (uintptr_t)page;
+    else if (causes[cause].where == AT_RIP)
+        address = regs[REG_RIP];
+    if (calls == 1 && seen.si_signo == causes[cause].number && seen.si_code == causes[cause].code &&
+        seen.si_addr == (void *)address && regs[REG_TRAPNO] == causes[cause].trap &&
+        (causes[cause].error < 0 || regs[REG_ERR] == causes[cause].error) &&
+        regs[REG_CR2] == (causes[cause].trap == 14 ? (greg_t)address : 0))
+        return;
+    printf("signal-test: signal %d code %d address %p trap %lld error %#llx cr2 %#llx\n", seen.si_signo,
+           seen.si_code, seen.si_addr, regs[REG_TRAPNO], regs[REG_ERR], regs[REG_CR2]);
+    _exit(1);
+}
+
+static void die_of_cause(void)
+{
+    sigset_t blocked;
+    page = mmap(NULL, 8192, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(page != MAP_FAILED && !munmap(page + 4096, 4096));
+    if (raised == 1)
+        set(causes[cause].number, SIG_IGN, 0);
+    if (raised == 2) {
+        set(causes[cause].number, count, 0);
+        sigemptyset(&blocked);
+        sigaddset(&blocked, causes[cause].number);
+        CHECK(!sigprocmask(SIG_BLOCK, &blocked, NULL));
+    }
+    causes[cause].run();
+}
+
+static void faults(void)
+{
+    int failed = 0;
+    for (cause = 0; cause < (int)(sizeof(causes) / sizeof(causes[0])); cause++) {
+        int status = in_child(catch_cause);
+        if (status) {
+            printf("signal-test: %s gave status %#x\n", causes[cause].name, status);
+            failed = 1;
+        }
+        /* By default, ignored, and blocked. */
+        for (raised = 0; raised <= 2; raised++) {
+            status = in_child(die_of_cause);
+            if (status != causes[cause].number) {
+                printf("signal-test: %s, way %d, gave status %#x\n", causes[cause].name, raised, status);
+                failed = 1;
+            }
+        }
+    }
+    if (failed)
+        _exit(1);
+}
+
+static void allow_page(int number, siginfo_t *info, void *pointer)
+{
+    (void)number, (void)pointer;
+    calls++;
+    if (mprotect((void *)((uintptr_t)info->si_addr & ~4095ul), 4096, PROT_READ | PROT_WRITE))
+        _exit(9);
+}
+
+static void skip_ud2(int number, siginfo_t *info, void *pointer)
+{
+    (void)number, (void)info;
+    calls++;
+    ((ucontext_t *)pointer)->uc_mcontext.gregs[REG_RIP] += 2;
+}
+
+/* Handlers that repair the cause, so the program goes on. */
+static void repaired(void)
+{
+    const size_t pages = 64;
+    char *memory = mmap(NULL, pages * 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(memory != MAP_FAILED);
+    set_info(SIGSEGV, allow_page, 0);
+    for (size_t i = 0; i < pages; i++) {
+        memory[i * 4096 + i] = (char)i;
+        CHECK(calls == (int)i + 1);
+    }
+    for (size_t i = 0; i < pages; i++)
+        CHECK(memory[i * 4096 + i] == (char)i && calls == (int)pages);
+    calls = 0;
+    set_info(SIGILL, skip_ud2, 0);
+    uint64_t kept = 1;
+    for (int i = 0; i < 100; i++)
+        __asm__ volatile("lea (%0, %0, 2), %0\n ud2\n inc %0" : "+r"(kept) : : "cc");
+    uint64_t expected = 1;
+    for (int i = 0; i < 100; i++)
+        expected = expected * 3 + 1;
+    CHECK(calls == 100 && kept == expected);
+}
+
+static void fault_again(int number)
+{
+    (void)number;
+    calls++;
+    if (calls < 3)
+        undefined();
+    read_null();
+}
+
+static void fault_in_handler_child(void)
+{
+    set(SIGILL, fault_again, 0);
+    undefined();
+}
+
+static void broken_stack(void)
+{
+    set(SIGSEGV, count, 0);
+    __asm__ volatile("xor %%esp, %%esp\n push %%rax" : : : "memory");
+}
+
+static void hopeless(void)
+{
+    /* The handler faults with its own signal blocked, or has no stack. */
+    CHECK(in_child(fault_in_handler_child) == SIGILL);
+    CHECK(in_child(broken_stack) == SIGSEGV);
+}
+
+/* Bad pointers in system calls are errors and no signals. */
+static void system_calls(void)
+{
+    int fds[2];
+    set(SIGSEGV, count, 0);
+    CHECK(!pipe(fds));
+    CHECK(write(fds[1], (void *)16, 1) == -1 && errno == EFAULT);
+    CHECK(write(fds[1], "x", 1) == 1 && read(fds[0], (void *)-4096, 1) == -1 && errno == EFAULT);
+    CHECK(!calls);
+}
+
+static __thread jmp_buf thread_escape;
+static __thread void *volatile thread_address;
+static void escape_thread(int number, siginfo_t *info, void *pointer)
+{
+    (void)number, (void)pointer;
+    thread_address = info->si_addr;
+    longjmp(thread_escape, 1);
+}
+
+static void *fault_often(void *argument)
+{
+    static volatile uintptr_t base = 0x100000000000;
+    volatile uintptr_t number = (uintptr_t)argument;
+    for (volatile int i = 0; i < 2000; i++) {
+        volatile uintptr_t address = base + number * 65536 + (uintptr_t)i;
+        if (!setjmp(thread_escape)) {
+            *(volatile char *)address = 1;
+            return "no fault";
+        }
+        if (thread_address != (void *)address)
+            return "wrong address";
+    }
+    return NULL;
+}
+
+static void threads(void)
+{
+    pthread_t ids[8];
+    set_info(SIGSEGV, escape_thread, SA_NODEFER);
+    for (uintptr_t i = 0; i < 8; i++)
+        CHECK(!pthread_create(&ids[i], NULL, fault_often, (void *)i));
+    for (int i = 0; i < 8; i++) {
+        void *result;
+        CHECK(!pthread_join(ids[i], &result));
+        if (result)
+            printf("signal-test: %s\n", (char *)result);
+        CHECK(!result);
+    }
+}
+
 /*
  * Frames that no handler left. Calling rt_sigreturn with one of them must end
  * this process or continue at `landing`, and never harm the kernel.
@@ -374,8 +654,17 @@ static void forge_one(void)
 }
 
 static uint64_t frames = 100000;
+static void escape_forged(int number)
+{
+    shared->caught++;
+    longjmp(escape, number);
+}
+
 static void forge_many(void)
 {
+    static const int numbers[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP };
+    for (int i = 0; i < 5; i++)
+        set(numbers[i], escape_forged, 0);
     for (;;) {
         if (shared->tried >= frames)
             _exit(0);
@@ -493,6 +782,11 @@ static const struct {
     { "changed context", changed_context },
     { "longjmp", long_jumps },
     { "no stack", no_stack },
+    { "faults", faults },
+    { "repaired faults", repaired },
+    { "faults in handlers", hopeless },
+    { "system calls", system_calls },
+    { "threads", threads },
     { "nested task flag", nested_task_flag },
     { "bad frames", bad_frames },
     { "forged frames", forged_frames },
