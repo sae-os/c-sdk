@@ -1004,7 +1004,61 @@ struct ar_hdr {
 #define NSIG _NSIG
 #define SIG_DFL ((__saeos_sighandler_t)0)
 #define SIG_IGN ((__saeos_sighandler_t)1)
-#define SIG_ERR ((__saeos_sighandler_t)-1)",
+#define SIG_ERR ((__saeos_sighandler_t)-1)
+
+typedef long long greg_t;
+typedef greg_t gregset_t[23];
+/* The registers in gregset_t. Programs use these names for other things too. */
+#if defined(_GNU_SOURCE) || defined(__cplusplus)
+enum {
+    REG_R8, REG_R9, REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15,
+    REG_RDI, REG_RSI, REG_RBP, REG_RBX, REG_RDX, REG_RAX, REG_RCX, REG_RSP,
+    REG_RIP, REG_EFL, REG_CSGSFS, REG_ERR, REG_TRAPNO, REG_OLDMASK, REG_CR2
+};
+#define REG_R8 REG_R8
+#define REG_RSP REG_RSP
+#define REG_RIP REG_RIP
+#endif
+
+/* What FXSAVE writes. */
+struct _libc_fpstate {
+    unsigned short cwd, swd, ftw, fop;
+    unsigned long rip, rdp;
+    unsigned int mxcsr, mxcr_mask;
+    struct { unsigned short significand[4], exponent, __reserved[3]; } _st[8];
+    struct { unsigned int element[4]; } _xmm[16];
+    unsigned int __reserved[24];
+};
+typedef struct _libc_fpstate *fpregset_t;
+
+typedef struct {
+    gregset_t gregs;
+    fpregset_t fpregs;
+    unsigned long long __reserved[8];
+} mcontext_t;
+
+/* The third argument of a handler with SA_SIGINFO. */
+typedef struct ucontext_t {
+    unsigned long uc_flags;
+    struct ucontext_t *uc_link;
+    stack_t uc_stack;
+    mcontext_t uc_mcontext;
+    sigset_t uc_sigmask;
+} ucontext_t;",
+            post_macros: "",
+        },
+        "ucontext.h" => HeaderTemplate {
+            guard: Some("_SAEOS_UCONTEXT_H"),
+            includes: &["<signal.h>"],
+            pre_decls: "",
+            mid_macros: "",
+            post_macros: "",
+        },
+        "sys/ucontext.h" => HeaderTemplate {
+            guard: Some("_SAEOS_SYS_UCONTEXT_H"),
+            includes: &["<signal.h>"],
+            pre_decls: "",
+            mid_macros: "",
             post_macros: "",
         },
         "stdio.h" => HeaderTemplate {

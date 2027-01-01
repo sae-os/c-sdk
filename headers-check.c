@@ -46,12 +46,20 @@
 #include <syslog.h>
 #include <termios.h>
 #include <time.h>
+#include <ucontext.h>
 #include <unistd.h>
 
 _Static_assert(sizeof(size_t) == 8 && sizeof(ssize_t) == 8, "x86-64 size ABI");
 _Static_assert(sizeof(mode_t) == 4 && sizeof(pid_t) == 4, "x86-64 id/mode ABI");
 _Static_assert(sizeof(struct stat) == 144 && offsetof(struct stat, st_mtim) == 88,
                "x86-64 stat ABI");
+_Static_assert(sizeof(siginfo_t) == 32 && offsetof(siginfo_t, si_addr) == 24, "siginfo ABI");
+_Static_assert(sizeof(struct _libc_fpstate) == 512 && offsetof(struct _libc_fpstate, _xmm) == 160,
+               "FXSAVE layout");
+_Static_assert(sizeof(mcontext_t) == 256 && offsetof(mcontext_t, fpregs) == 184, "mcontext ABI");
+_Static_assert(sizeof(ucontext_t) == 304 && offsetof(ucontext_t, uc_mcontext) == 40 &&
+                   offsetof(ucontext_t, uc_sigmask) == 296,
+               "x86-64 ucontext ABI");
 _Static_assert(RAND_MAX >= 32767, "RAND_MAX");
 _Static_assert(sizeof(struct timespec) == 16 && offsetof(struct timespec, tv_nsec) == 8,
                "x86-64 timespec ABI");
