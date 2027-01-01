@@ -577,6 +577,161 @@ static void threads(void)
     }
 }
 
+/* Handlers on a stack of their own. */
+static __thread char handler_stack[SIGSTKSZ] __attribute__((aligned(16)));
+
+static int on_handler_stack(void)
+{
+    char *here = __builtin_frame_address(0);
+    return here >= handler_stack && here < handler_stack + sizeof(handler_stack);
+}
+
+static void use_handler_stack(void)
+{
+    stack_t stack = { .ss_sp = handler_stack, .ss_size = sizeof(handler_stack) };
+    CHECK(!sigaltstack(&stack, NULL));
+}
+
+static volatile sig_atomic_t away;
+static void where_am_i(int number, siginfo_t *info, void *pointer)
+{
+    stack_t now, off = { .ss_flags = SS_DISABLE };
+    remember(number, info, pointer);
+    away = on_handler_stack();
+    CHECK(!sigaltstack(NULL, &now) && now.ss_flags == (away ? SS_ONSTACK : 0));
+    /* It is in use. */
+    if (away)
+        CHECK(sigaltstack(&off, NULL) == -1 && errno == EPERM);
+    /* A handler without SA_ONSTACK stays here. */
+    if (number == SIGUSR1) {
+        int outer = away;
+        raise(SIGUSR2);
+        CHECK(away == outer);
+    }
+}
+
+static void handler_stacks(void)
+{
+    stack_t old, bad = { .ss_sp = handler_stack, .ss_size = MINSIGSTKSZ - 1 };
+    CHECK(!sigaltstack(NULL, &old) && old.ss_flags == SS_DISABLE && !old.ss_size);
+    set_info(SIGUSR1, where_am_i, SA_ONSTACK);
+    set_info(SIGUSR2, where_am_i, 0);
+    /* Without a stack, the flag does nothing. */
+    set(SIGHUP, count, SA_ONSTACK);
+    CHECK(!raise(SIGHUP) && calls == 1);
+    CHECK(sigaltstack(&bad, NULL) == -1 && errno == ENOMEM);
+    bad.ss_flags = 4, bad.ss_size = SIGSTKSZ;
+    CHECK(sigaltstack(&bad, NULL) == -1 && errno == EINVAL);
+    CHECK(sigaltstack((stack_t *)16, NULL) == -1 && errno == EFAULT);
+    use_handler_stack();
+    CHECK(!raise(SIGUSR1) && away && !raise(SIGUSR2) && !away);
+    CHECK(context.uc_stack.ss_sp == handler_stack && context.uc_stack.ss_size == SIGSTKSZ);
+    CHECK(!sigaltstack(NULL, &old) && old.ss_sp == handler_stack && !old.ss_flags);
+    old.ss_flags = SS_DISABLE;
+    calls = 0;
+    set(SIGHUP, count, SA_ONSTACK);
+    CHECK(!sigaltstack(&old, NULL) && !raise(SIGHUP) && calls == 1);
+    CHECK(!sigaltstack(NULL, &old) && old.ss_flags == SS_DISABLE);
+}
+
+static void keeps_stack(void)
+{
+    stack_t now;
+    CHECK(!sigaltstack(NULL, &now) && now.ss_sp == handler_stack && now.ss_size == SIGSTKSZ);
+}
+
+static void *has_no_stack(void *argument)
+{
+    stack_t now;
+    CHECK(!sigaltstack(NULL, &now) && now.ss_flags == SS_DISABLE);
+    return argument;
+}
+
+static void executed(void)
+{
+    execl("/test/signal", "signal", "no-stack", NULL);
+}
+
+static void inherited_stacks(void)
+{
+    pthread_t thread;
+    use_handler_stack();
+    CHECK(!in_child(keeps_stack));
+    CHECK(!pthread_create(&thread, NULL, has_no_stack, NULL) && !pthread_join(thread, NULL));
+    CHECK(!in_child(executed));
+}
+
+static void fill_handler_stack(int number)
+{
+    (void)number;
+    volatile char space[700];
+    space[0] = 0;
+    if (++calls < 100)
+        raise(SIGUSR1);
+}
+
+static void full_child(void)
+{
+    use_handler_stack();
+    set(SIGUSR1, fill_handler_stack, SA_ONSTACK | SA_NODEFER);
+    raise(SIGUSR1);
+}
+
+static __attribute__((noinline)) int overflow(int depth)
+{
+    volatile char space[512];
+    space[0] = (char)depth;
+    return depth < 0 ? 0 : overflow(depth + 1) + space[0];
+}
+
+static void overflow_caught(int number, siginfo_t *info, void *pointer)
+{
+    uintptr_t rsp = (uintptr_t)((ucontext_t *)pointer)->uc_mcontext.gregs[REG_RSP];
+    uintptr_t address = (uintptr_t)info->si_addr;
+    (void)number;
+    thread_address = on_handler_stack() && address + 4096 > rsp && address < rsp + 4096 ? info->si_addr : NULL;
+    longjmp(thread_escape, 1);
+}
+
+static void *overflow_often(void *argument)
+{
+    use_handler_stack();
+    for (volatile int i = 0; i < 20; i++) {
+        if (!setjmp(thread_escape)) {
+            overflow(0);
+            return "no overflow";
+        }
+        if (!thread_address)
+            return "wrong address or stack";
+    }
+    return argument;
+}
+
+static void overflow_child(void)
+{
+    /* No stack for the handler: nothing can help. */
+    set_info(SIGSEGV, overflow_caught, SA_ONSTACK | SA_NODEFER);
+    overflow(0);
+}
+
+static void overflows(void)
+{
+    pthread_t threads[4];
+    void *result;
+    set_info(SIGSEGV, overflow_caught, SA_ONSTACK | SA_NODEFER);
+    CHECK(in_child(overflow_child) == SIGSEGV);
+    CHECK(in_child(full_child) == SIGSEGV);
+    CHECK(!overflow_often(NULL));
+    for (int i = 0; i < 4; i++)
+        CHECK(!pthread_create(&threads[i], NULL, overflow_often, NULL));
+    for (int i = 0; i < 4; i++) {
+        CHECK(!pthread_join(threads[i], &result));
+        if (result)
+            printf("signal-test: %s\n", (char *)result);
+        CHECK(!result);
+    }
+}
+
 /*
  * Frames that no handler left. Calling rt_sigreturn with one of them must end
  * this process or continue at `landing`, and never harm the kernel.
@@ -664,7 +819,8 @@ static void forge_many(void)
 {
     static const int numbers[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP };
     for (int i = 0; i < 5; i++)
-        set(numbers[i], escape_forged, 0);
+        set(numbers[i], escape_forged, SA_ONSTACK);
+    use_handler_stack();
     for (;;) {
         if (shared->tried >= frames)
             _exit(0);
@@ -787,6 +943,9 @@ static const struct {
     { "faults in handlers", hopeless },
     { "system calls", system_calls },
     { "threads", threads },
+    { "handler stacks", handler_stacks },
+    { "inherited stacks", inherited_stacks },
+    { "stack overflows", overflows },
     { "nested task flag", nested_task_flag },
     { "bad frames", bad_frames },
     { "forged frames", forged_frames },
@@ -795,6 +954,8 @@ static const struct {
 int main(int argc, char **argv)
 {
     int failed = 0;
+    if (argc > 1 && !strcmp(argv[1], "no-stack"))
+        return !!has_no_stack(NULL);
     if (argc > 1)
         frames = strtoul(argv[1], NULL, 10);
     setvbuf(stdout, NULL, _IOLBF, 0);
