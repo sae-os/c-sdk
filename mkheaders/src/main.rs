@@ -226,12 +226,11 @@ fn write_headers(
     headers: &BTreeMap<&'static str, HeaderBuckets>,
     output_dir: &Path,
 ) -> Result<usize, String> {
-    if output_dir.exists() {
-        fs::remove_dir_all(output_dir)
-            .map_err(|e| format!("failed to clean {}: {e}", output_dir.display()))?;
-    }
     fs::create_dir_all(output_dir)
         .map_err(|e| format!("failed to create {}: {e}", output_dir.display()))?;
+    // Headers that did not change keep their time, or every port would be built
+    // again.
+    remove_others(headers, output_dir, output_dir)?;
 
     let mut written = 0;
     for (&header_name, buckets) in headers {
@@ -249,6 +248,27 @@ fn write_headers(
     }
 
     Ok(written)
+}
+
+/// Remove everything that is not one of the headers.
+fn remove_others(
+    headers: &BTreeMap<&'static str, HeaderBuckets>,
+    output_dir: &Path,
+    dir: &Path,
+) -> Result<(), String> {
+    let failed = |e| format!("failed to clean {}: {e}", dir.display());
+    for entry in fs::read_dir(dir).map_err(failed)? {
+        let path = entry.map_err(failed)?.path();
+        if path.is_dir() {
+            remove_others(headers, output_dir, &path)?;
+            continue;
+        }
+        let name = path.strip_prefix(output_dir).ok().and_then(Path::to_str);
+        if !name.is_some_and(|name| headers.contains_key(name)) {
+            fs::remove_file(&path).map_err(failed)?;
+        }
+    }
+    Ok(())
 }
 
 fn declared_header_symbols(
@@ -747,6 +767,15 @@ libsaeos.o:
         assert!(abi.contains("#define ABI_VERSION 1"));
         assert!(abi.contains("#define FORMAT_BGRX8888 1"));
         assert!(abi.contains("#define FORMAT_RGBX8888 2"));
+
+        let changed = |name: &str| fs::metadata(tmp.join(name)).unwrap().modified().unwrap();
+        let before = changed("stdio.h");
+        fs::write(tmp.join("saeos/old.h"), "").unwrap();
+        fs::write(tmp.join("unistd.h"), "").unwrap();
+        write_headers(&headers, &tmp).unwrap();
+        assert!(!tmp.join("saeos/old.h").exists());
+        assert!(!fs::read(tmp.join("unistd.h")).unwrap().is_empty());
+        assert_eq!(changed("stdio.h"), before);
         let _ = fs::remove_dir_all(&tmp);
     }
 }
