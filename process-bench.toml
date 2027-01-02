@@ -4,5 +4,5 @@ target = "/test/process-bench"
 mode = 0o755
 
 [[file]]
-source = "bash/native-build.sh"
+source = "../ports/bash/native-build.sh"
 target = "/test/bench-build.sh"
