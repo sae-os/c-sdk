@@ -3,6 +3,7 @@
 //! shared ABI modules like `sources/abi/graphics/display_public.rs`, and optionally
 //! verify that every declared symbol is exported by `libc.a`.
 
+mod rust;
 mod templates;
 
 use saeos_c_api_core::{
@@ -90,6 +91,8 @@ fn main() -> ExitCode {
     let mut args = env::args().skip(1);
     let mut output: Option<PathBuf> = None;
     let mut exports = false;
+    let mut rust: Option<PathBuf> = None;
+    let mut skip = BTreeSet::new();
     let mut verify_archive: Option<PathBuf> = None;
     let mut nm_tool = env::var("SAEOS_NM").unwrap_or_else(|_| "llvm-nm".into());
     let mut root = PathBuf::from(".");
@@ -104,6 +107,20 @@ fn main() -> ExitCode {
                 output = Some(PathBuf::from(path));
             }
             "--exports" => exports = true,
+            "--rust" => {
+                let Some(path) = args.next() else {
+                    eprintln!("mkheaders: missing argument for --rust");
+                    return ExitCode::FAILURE;
+                };
+                rust = Some(PathBuf::from(path));
+            }
+            "--skip" => {
+                let Some(name) = args.next() else {
+                    eprintln!("mkheaders: missing argument for --skip");
+                    return ExitCode::FAILURE;
+                };
+                skip.extend(name.split(',').map(str::to_string));
+            }
             "--verify-archive" => {
                 let Some(path) = args.next() else {
                     eprintln!("mkheaders: missing argument for --verify-archive");
@@ -127,7 +144,7 @@ fn main() -> ExitCode {
             }
             "--help" | "-h" => {
                 println!(
-                    "Usage: mkheaders [--output <include-dir>] [--verify-archive <libc.a>] [--nm <llvm-nm>] [--root <repo-root>]"
+                    "Usage: mkheaders [--output <include-dir>] [--verify-archive <libc.a>] [--nm <llvm-nm>] [--rust <libc-module.rs> [--skip <name,...>]] [--root <repo-root>]"
                 );
                 return ExitCode::SUCCESS;
             }
@@ -138,8 +155,10 @@ fn main() -> ExitCode {
         }
     }
 
-    if !exports && output.is_none() && verify_archive.is_none() {
-        eprintln!("mkheaders: pass --output <include-dir> and/or --verify-archive <libc.a>");
+    if !exports && output.is_none() && verify_archive.is_none() && rust.is_none() {
+        eprintln!(
+            "mkheaders: pass --output <include-dir>, --verify-archive <libc.a> or --rust <file>"
+        );
         return ExitCode::FAILURE;
     }
 
@@ -151,6 +170,18 @@ fn main() -> ExitCode {
         }
     };
 
+    if let Some(path) = &rust {
+        let result = source_files(&root)
+            .and_then(|files| rust::render(&files, &skip))
+            .and_then(|text| {
+                fs::write(path, text)
+                    .map_err(|e| format!("failed to write {}: {e}", path.display()))
+            });
+        if let Err(error) = result {
+            eprintln!("mkheaders: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
     if exports {
         for (name, _) in declared_header_symbols(&headers) {
             println!("{name}");
@@ -207,12 +238,7 @@ fn collect_workspace_headers(root: &Path) -> Result<BTreeMap<&'static str, Heade
         .map(|&name| (name, HeaderBuckets::default()))
         .collect();
 
-    let libsaeos_src = root.join("sources/runtime/libsaeos/src");
-    let mut rust_files = Vec::new();
-    collect_rs_files(&libsaeos_src, &mut rust_files)?;
-    rust_files.sort();
-
-    for file in &rust_files {
+    for file in &source_files(root)? {
         scan_c_api_file(file, &mut headers)?;
     }
 
@@ -220,6 +246,13 @@ fn collect_workspace_headers(root: &Path) -> Result<BTreeMap<&'static str, Heade
     scan_plain_abi_file(&display_public, "saeos/abi.h", &mut headers)?;
 
     Ok(headers)
+}
+
+fn source_files(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    collect_rs_files(&root.join("sources/runtime/libsaeos/src"), &mut files)?;
+    files.sort();
+    Ok(files)
 }
 
 fn write_headers(
