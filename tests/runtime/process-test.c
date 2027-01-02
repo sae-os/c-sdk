@@ -8,6 +8,7 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -191,6 +192,38 @@ static int discards_children(void)
     return signal(SIGCHLD, SIG_DFL) == SIG_ERR ? 4 : 0;
 }
 
+static int pty_round_trip(void)
+{
+    int master = posix_openpt(O_RDWR | O_NOCTTY);
+    if (master < 0)
+        return -1;
+
+    int slave = -1, result = -1;
+    char path[64], name[64];
+    struct termios original, changed, observed;
+    if (grantpt(master) || unlockpt(master) || ptsname_r(master, path, sizeof path))
+        goto out;
+    slave = open(path, O_RDWR | O_NOCTTY);
+    if (slave < 0 || !isatty(slave) || ttyname_r(slave, name, sizeof name) ||
+        strcmp(path, name) || tcgetattr(slave, &original))
+        goto out;
+
+    changed = original;
+    changed.c_lflag ^= ECHO;
+    if (tcsetattr(slave, TCSANOW, &changed) || tcgetattr(slave, &observed) ||
+        observed.c_lflag != changed.c_lflag)
+        goto out;
+    if (tcsetattr(slave, TCSANOW, &original) || tcgetattr(slave, &observed) ||
+        observed.c_lflag != original.c_lflag)
+        goto out;
+    result = 0;
+out:
+    if (slave >= 0)
+        close(slave);
+    close(master);
+    return result;
+}
+
 int main(void)
 {
     struct sigaction action = { .sa_handler = child_exit, .sa_flags = SA_RESTART };
@@ -307,6 +340,8 @@ int main(void)
         return 25;
     if (discards_children())
         return 26;
+    if (pty_round_trip())
+        return 27;
     puts("saeos C process: PASS");
     return 0;
 }
