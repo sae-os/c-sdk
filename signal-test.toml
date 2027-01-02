@@ -1,4 +1,0 @@
-[[file]]
-source = "../../target/signal-test/signal-test"
-target = "/test/signal"
-mode = 0o755

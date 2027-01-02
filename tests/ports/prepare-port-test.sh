@@ -11,7 +11,7 @@ assembly=sources/kernel/src/arch/x86_64
 fixture="$1"
 mkdir -p "$fixture/assembly" "$fixture/reference" "$fixture/tmp"
 cp "$assembly/boot.asm" "$assembly/ap_trampoline.asm" "$assembly/context/switch.asm" \
-    "$assembly/context/interrupt.asm" sources/c-sdk/{Assembly,Jobserver,Jobserver-child}.mk "$fixture/assembly/"
+    "$assembly/context/interrupt.asm" "$(dirname "$0")"/{Assembly,Jobserver,Jobserver-child}.mk "$fixture/assembly/"
 cd "$fixture/assembly"
 "$nasm" -f elf64 -o ../reference/boot.o boot.asm
 "$nasm" -f elf64 -o ../reference/switch.o switch.asm

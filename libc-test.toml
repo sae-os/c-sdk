@@ -1,4 +1,0 @@
-[[file]]
-source = "../../target/libc-test/libc-test"
-target = "/test/libc"
-mode = 0o755
