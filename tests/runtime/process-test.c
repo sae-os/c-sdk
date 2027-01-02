@@ -1,12 +1,16 @@
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <poll.h>
+#include <pwd.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
@@ -26,7 +30,7 @@ static void child_exit(int signum)
 static int waits_across_stop(void)
 {
     const struct timespec tick = { .tv_nsec = 200000000 };
-    for (int kind = 0; kind < 3; ++kind) {
+    for (int kind = 0; kind < 4; ++kind) {
         pid_t child = fork();
         if (child < 0)
             return -1;
@@ -41,7 +45,8 @@ static int waits_across_stop(void)
                 _exit(1);
             int result = kind == 0 ? nanosleep(&wait, NULL)
                 : kind == 1        ? poll(NULL, 0, 700)
-                                   : pselect(0, NULL, NULL, NULL, &wait, &empty);
+                : kind == 2        ? pselect(0, NULL, NULL, NULL, &wait, &empty)
+                                   : ppoll(NULL, 0, &wait, &empty);
             if (result || clock_gettime(CLOCK_MONOTONIC, &end) ||
                 sigprocmask(SIG_SETMASK, NULL, &current) || !sigismember(&current, SIGUSR1))
                 _exit(2);
@@ -224,6 +229,134 @@ out:
     return result;
 }
 
+static int ptr_in_range(const void *ptr, const void *base, size_t size)
+{
+    uintptr_t p = (uintptr_t)ptr;
+    uintptr_t b = (uintptr_t)base;
+    return p >= b && p < b + size;
+}
+
+static int write_text_file(const char *path, const char *content)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        return -1;
+    size_t len = strlen(content);
+    ssize_t wrote = write(fd, content, len);
+    return close(fd) || wrote != (ssize_t)len ? -1 : 0;
+}
+
+static int reentrant_accounts(void)
+{
+    int result = -1;
+    int created_etc = mkdir("/etc", 0755) == 0;
+    if (!created_etc && errno != EEXIST)
+        return -1;
+    if (write_text_file("/etc/passwd",
+                        "root:!:0:0:root:/:/bin/sh\n"
+                        "sae:!:1000:1000:SaeOS:/home/sae:/bin/sh\n"
+                        "alice:!:1001:1001:Alice:/home/alice:/bin/sh\n") ||
+        write_text_file("/etc/group",
+                        "root:!:0:\n"
+                        "wheel:!:10:sae,alice\n"
+                        "users:!:1000:sae\n"))
+        goto cleanup;
+
+    /* Missing entries return 0 with *result = NULL and leave errno intact. */
+    struct passwd pw1, pw2;
+    struct passwd *res1 = &pw1, *res2 = &pw2;
+    char buf1[128], buf2[128];
+    errno = ENOSYS;
+    if (getpwnam_r("missing", &pw1, buf1, sizeof buf1, &res1) != 0 || res1 != NULL ||
+        errno != ENOSYS)
+        goto cleanup;
+    res1 = &pw1;
+    if (getpwuid_r(9999, &pw1, buf1, sizeof buf1, &res1) != 0 || res1 != NULL || errno != ENOSYS)
+        goto cleanup;
+
+    /* Exact buffer sizing and short-buffer ERANGE checks. */
+    const size_t sae_len = strlen("sae") + 1 + strlen("x") + 1 + 1 + strlen("/home/sae") + 1 +
+        strlen("/bin/sh") + 1;
+    res1 = &pw1;
+    if (getpwnam_r("sae", &pw1, NULL, 0, &res1) != ERANGE || res1 != NULL || errno != ENOSYS)
+        goto cleanup;
+    res1 = &pw1;
+    if (getpwnam_r("sae", &pw1, buf1, sae_len - 1, &res1) != ERANGE || res1 != NULL ||
+        errno != ENOSYS)
+        goto cleanup;
+    if (getpwnam_r("sae", &pw1, buf1, sae_len, &res1) != 0 || res1 != &pw1 || errno != ENOSYS)
+        goto cleanup;
+    if (strcmp(pw1.pw_name, "sae") || pw1.pw_uid != 1000 || pw1.pw_gid != 1000 ||
+        strcmp(pw1.pw_dir, "/home/sae") || strcmp(pw1.pw_shell, "/bin/sh") ||
+        !ptr_in_range(pw1.pw_name, buf1, sae_len) || !ptr_in_range(pw1.pw_passwd, buf1, sae_len) ||
+        !ptr_in_range(pw1.pw_gecos, buf1, sae_len) || !ptr_in_range(pw1.pw_dir, buf1, sae_len) ||
+        !ptr_in_range(pw1.pw_shell, buf1, sae_len))
+        goto cleanup;
+
+    /* Reentrant calls keep independent lifetimes and do not clobber getpwnam(). */
+    struct passwd *pw_static = getpwnam("root");
+    if (!pw_static || strcmp(pw_static->pw_name, "root") || pw_static->pw_uid != 0)
+        goto cleanup;
+    if (getpwuid_r(1001, &pw2, buf2, sizeof buf2, &res2) != 0 || res2 != &pw2 ||
+        strcmp(pw2.pw_name, "alice") || strcmp(pw2.pw_dir, "/home/alice") ||
+        !ptr_in_range(pw2.pw_name, buf2, sizeof buf2))
+        goto cleanup;
+    if (strcmp(pw_static->pw_name, "root") || strcmp(pw1.pw_name, "sae") ||
+        strcmp(pw1.pw_dir, "/home/sae"))
+        goto cleanup;
+    struct passwd *pw_other = getpwnam("alice");
+    if (!pw_other || strcmp(pw_other->pw_name, "alice") || strcmp(pw1.pw_name, "sae") ||
+        strcmp(pw2.pw_name, "alice"))
+        goto cleanup;
+
+    /* Group lookups: missing, ERANGE, unaligned buffer alignment, and lifetime. */
+    struct group gr1, gr2;
+    struct group *gres1 = &gr1, *gres2 = &gr2;
+    char gbuf1[256], gbuf2[256];
+    errno = ENOSYS;
+    if (getgrnam_r("missing", &gr1, gbuf1, sizeof gbuf1, &gres1) != 0 || gres1 != NULL ||
+        errno != ENOSYS)
+        goto cleanup;
+    gres1 = &gr1;
+    if (getgrnam_r("wheel", &gr1, NULL, 0, &gres1) != ERANGE || gres1 != NULL || errno != ENOSYS)
+        goto cleanup;
+    gres1 = &gr1;
+    if (getgrnam_r("wheel", &gr1, gbuf1 + 1, 16, &gres1) != ERANGE || gres1 != NULL ||
+        errno != ENOSYS)
+        goto cleanup;
+    struct group *gr_static = getgrnam("root");
+    if (!gr_static || strcmp(gr_static->gr_name, "root") || gr_static->gr_mem[0] != NULL)
+        goto cleanup;
+    if (getgrnam_r("wheel", &gr1, gbuf1 + 1, sizeof gbuf1 - 1, &gres1) != 0 || gres1 != &gr1 ||
+        errno != ENOSYS)
+        goto cleanup;
+    if (strcmp(gr1.gr_name, "wheel") || gr1.gr_gid != 10 ||
+        ((uintptr_t)gr1.gr_mem % sizeof(char *)) != 0 ||
+        !ptr_in_range(gr1.gr_name, gbuf1 + 1, sizeof gbuf1 - 1) ||
+        !ptr_in_range(gr1.gr_mem, gbuf1 + 1, sizeof gbuf1 - 1) || !gr1.gr_mem[0] ||
+        !gr1.gr_mem[1] || gr1.gr_mem[2] != NULL || strcmp(gr1.gr_mem[0], "sae") ||
+        strcmp(gr1.gr_mem[1], "alice"))
+        goto cleanup;
+    if (getgrgid_r(1000, &gr2, gbuf2, sizeof gbuf2, &gres2) != 0 || gres2 != &gr2 ||
+        strcmp(gr2.gr_name, "users") || !gr2.gr_mem[0] || strcmp(gr2.gr_mem[0], "sae") ||
+        gr2.gr_mem[1] != NULL)
+        goto cleanup;
+    if (strcmp(gr_static->gr_name, "root") || strcmp(gr1.gr_name, "wheel") ||
+        strcmp(gr1.gr_mem[1], "alice"))
+        goto cleanup;
+    if (!getgrnam("users") || strcmp(gr1.gr_name, "wheel") || strcmp(gr1.gr_mem[0], "sae") ||
+        strcmp(gr2.gr_name, "users"))
+        goto cleanup;
+
+    result = 0;
+cleanup:
+    unlink("/etc/passwd");
+    unlink("/etc/group");
+    if (created_etc)
+        rmdir("/etc");
+    return result;
+}
+
 int main(void)
 {
     struct sigaction action = { .sa_handler = child_exit, .sa_flags = SA_RESTART };
@@ -342,6 +475,8 @@ int main(void)
         return 26;
     if (pty_round_trip())
         return 27;
+    if (reentrant_accounts())
+        return 28;
     puts("saeos C process: PASS");
     return 0;
 }

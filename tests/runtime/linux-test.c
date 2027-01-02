@@ -300,6 +300,13 @@ static int signal_wait(void)
     if (sigtimedwait(&set, &info, &none) != -1 || errno != EAGAIN ||
         sigtimedwait(&set, &info, &brief) != -1 || errno != EAGAIN)
         return 2;
+    const struct timespec bad_sec = { -1, 0 }, bad_nsec = { 0, 1000000000L };
+    errno = 0;
+    if (sigtimedwait(&set, &info, &bad_sec) != -1 || errno != EINVAL)
+        return 7;
+    errno = 0;
+    if (sigtimedwait(&set, &info, &bad_nsec) != -1 || errno != EINVAL)
+        return 8;
     kill(getpid(), SIGUSR1);
     if (sigtimedwait(&set, &info, &none) != SIGUSR1 || info.si_signo != SIGUSR1 ||
         sigtimedwait(&set, NULL, &none) != -1)
@@ -401,6 +408,91 @@ static int signal_during_epoll(void)
     return close(epoll) ? 6 : 0;
 }
 
+static volatile sig_atomic_t ppoll_signals;
+
+static void ppoll_handler(int number)
+{
+    (void)number;
+    ++ppoll_signals;
+}
+
+/* ppoll atomically swaps the signal mask so a signal pending before entry or
+ * arriving during the wait interrupts with EINTR and restores the old mask. */
+static int signal_during_ppoll(void)
+{
+    int fds[2];
+    if (pipe(fds) != 0)
+        return 1;
+    struct pollfd pe = { .fd = fds[0], .events = POLLIN };
+    struct sigaction action = { .sa_handler = ppoll_handler, .sa_flags = SA_RESTART };
+    sigset_t blocked, old, during, after;
+    sigemptyset(&blocked);
+    sigaddset(&blocked, SIGCHLD);
+    sigaddset(&blocked, SIGUSR1);
+    sigemptyset(&during);
+    ppoll_signals = 0;
+    if (sigaction(SIGCHLD, &action, NULL) || sigaction(SIGUSR1, &action, NULL) ||
+        sigprocmask(SIG_BLOCK, &blocked, &old))
+        return 2;
+
+    const struct timespec long_wait = { .tv_sec = 5, .tv_nsec = 0 };
+    for (int round = 0; round < 2; ++round) {
+        pid_t child = fork();
+        if (child == 0) {
+            /* First while the parent waits, then already pending before ppoll. */
+            usleep(round ? 0 : 50000);
+            _exit(0);
+        }
+        if (round)
+            usleep(50000);
+        if (child < 0 || ppoll_signals != round)
+            return 3;
+        errno = 0;
+        if (ppoll(&pe, 1, &long_wait, &during) != -1 || errno != EINTR ||
+            ppoll_signals != round + 1)
+            return 4;
+        if (sigprocmask(SIG_BLOCK, NULL, &after) || !sigismember(&after, SIGCHLD) ||
+            !sigismember(&after, SIGUSR1) || waitpid(child, NULL, 0) != child)
+            return 5;
+    }
+
+    /* Invalid timeout must fail with EINVAL without unmasking pending signals. */
+    if (kill(getpid(), SIGUSR1) != 0)
+        return 6;
+    const struct timespec invalid[] = {
+        { .tv_sec = -1, .tv_nsec = 0 },
+        { .tv_sec = 0, .tv_nsec = -1 },
+        { .tv_sec = 0, .tv_nsec = 1000000000L },
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        errno = 0;
+        if (ppoll(&pe, 1, &invalid[i], &during) != -1 || errno != EINVAL || ppoll_signals != 2)
+            return 7;
+        if (sigprocmask(SIG_BLOCK, NULL, &after) || !sigismember(&after, SIGUSR1))
+            return 8;
+    }
+    /* Now consume the pending SIGUSR1 atomically via ppoll. */
+    errno = 0;
+    if (ppoll(&pe, 1, &long_wait, &during) != -1 || errno != EINTR || ppoll_signals != 3 ||
+        sigprocmask(SIG_BLOCK, NULL, &after) || !sigismember(&after, SIGUSR1))
+        return 9;
+
+    /* Zero timeout restores mask cleanly; huge valid timeout saturates without EINVAL. */
+    const struct timespec zero = { 0, 0 };
+    const struct timespec huge = { .tv_sec = INT64_MAX, .tv_nsec = 999999999L };
+    if (ppoll(&pe, 1, &zero, &during) != 0 || sigprocmask(SIG_BLOCK, NULL, &after) ||
+        !sigismember(&after, SIGCHLD))
+        return 10;
+    if (write(fds[1], "z", 1) != 1 || ppoll(&pe, 1, &huge, &during) != 1 ||
+        !(pe.revents & POLLIN))
+        return 11;
+    if (sigprocmask(SIG_SETMASK, &old, &after) || !sigismember(&after, SIGCHLD))
+        return 12;
+    signal(SIGCHLD, SIG_DFL);
+    signal(SIGUSR1, SIG_DFL);
+    return close(fds[0]) || close(fds[1]) ? 13 : 0;
+}
+
 static void *thread_ids(void *ids)
 {
     ((pid_t *)ids)[0] = getpid();
@@ -432,6 +524,8 @@ int main(int argc, char **argv)
         return 110 + result;
     if ((result = signal_during_epoll()))
         return 120 + result;
+    if ((result = signal_during_ppoll()))
+        return 160 + result;
     if ((result = signal_wait()))
         return 130 + result;
     if ((result = wide_format()))
