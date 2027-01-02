@@ -14,7 +14,7 @@ mode = 0o755
 test = true
 
 [[file]]
-source = "../../target/x86_64-saeos/release/sh"
+source = "../../target/x86_64-unknown-saeos/release/sh"
 target = "/bin/sh"
 mode = 0o755
 test = true
